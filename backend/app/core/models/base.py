@@ -38,4 +38,6 @@ class OCREngine(Protocol):
 
 @runtime_checkable
 class Loader(Protocol):
-    async def parse(self, file_bytes: bytes, filename: str) -> dict: ...
+    """与 core/rag/loaders/base.py 的 Loader 同一契约：原件字节 + 文件名 → block 列表。"""
+
+    async def parse(self, data: bytes, filename: str) -> list[dict]: ...

@@ -44,23 +44,15 @@ def build(config):
 
     if kind == "loader":
         class FakeLoader:
-            """Loader 接口的 fake：txt/md 按 UTF-8 解码、空行切段。
-            返回 dict 契约（M03 loaders 必须遵守同一契约）：
-            blocks: [{type: "text", text: str, page_no: int}]   顺序即阅读顺序
-            page_count: int
-            meta: {filename, parser}
-            """
+            """Loader 接口的 fake：txt/md 按 UTF-8 解码、空行分段。
+            契约与 core/rag/loaders/base.py 一致：返回 block 列表 [{type, text, page_no}]，顺序即阅读顺序。"""
 
-            def parse(self, file_bytes: bytes, filename: str) -> dict:
-                text = file_bytes.decode("utf-8", errors="replace")
-                blocks = []
-                for para in text.split("\n\n"):
-                    para = para.strip()
-                    if para:
-                        blocks.append({"type": "text", "text": para, "page_no": 1 + len(blocks) // 40})
-                return {"blocks": blocks, "page_count": max(1, (len(blocks) + 39) // 40),
-                        "meta": {"filename": filename, "parser": "fake"}}
+            async def parse(self, data: bytes, filename: str) -> list[dict]:
+                text = data.decode("utf-8", errors="replace")
+                paras = [p.strip() for p in text.split("\n\n") if p.strip()]
+                return [{"type": "text", "text": p, "page_no": 1 + i // 40} for i, p in enumerate(paras)]
         return FakeLoader()
+
 
     if kind == "reranker":
         class FakeReranker:

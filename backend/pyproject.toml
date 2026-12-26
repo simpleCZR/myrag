@@ -13,6 +13,8 @@ dependencies = [
     "pydantic>=2.8",
     "pydantic-settings>=2.4",
     "python-multipart>=0.0.9",
+    "PyJWT>=2.8",
+    "bcrypt>=4.0",
     "PyYAML>=6.0",
     # --- 步骤2起使用（想先瘦身可暂时注释） ---
     "asyncpg>=0.29",

@@ -1,0 +1,24 @@
+"""应用入口。健康检查不需要认证，供容器 healthcheck 用；业务路由挂 /api/v1，从认证那一步起加。"""
+from __future__ import annotations
+
+from fastapi import FastAPI
+
+from app.api.errors import ApiResponse, install_error_handlers
+from app.api.middleware.tenant import TenantContextMiddleware
+from app.lifespan import lifespan
+
+
+def create_app() -> FastAPI:
+    app = FastAPI(title="rag-backend", lifespan=lifespan)
+    app.add_middleware(TenantContextMiddleware)
+    install_error_handlers(app)
+
+    @app.get("/health", response_model=ApiResponse)
+    async def health() -> ApiResponse:
+        """进程活着即 ok。数据库等依赖的状态进管理接口，不放在这里。"""
+        return ApiResponse(data={"status": "ok"})
+
+    return app
+
+
+app = create_app()

@@ -1,0 +1,64 @@
+"""请求入口（§3.2）：认证 → set_tenant → 校验 kb_id 归属。
+
+路由里的依赖顺序不能反：先 get_principal，再用 principal 或调 kb_owned。
+"""
+from __future__ import annotations
+
+import uuid
+
+from fastapi import Depends
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy import select
+
+from app.core.config.constants import ErrorCode
+from app.core.db import session_scope
+from app.core.db.models import KnowledgeBase
+from app.core.db.tenant_ctx import current_tenant, set_tenant
+from app.api.errors import ApiError
+from app.api.security import Principal, TokenError, parse_token
+
+_bearer = HTTPBearer(auto_error=False)    # 缺头时由下面报 40101，不用 FastAPI 默认的 403
+
+
+async def get_principal(
+    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
+) -> Principal:
+    """解析 Bearer token，并把租户设进上下文：之后的写入盖章和 RLS 过滤都以它为准。"""
+    if credentials is None or not credentials.credentials:
+        raise ApiError(ErrorCode.UNAUTHENTICATED, "缺少 Bearer token")
+    try:
+        principal = parse_token(credentials.credentials)
+    except TokenError:
+        raise ApiError(ErrorCode.UNAUTHENTICATED, "token 无效或已过期")
+    set_tenant(principal.tenant_id)
+    return principal
+
+
+def require_roles(*roles: str):
+    """角色依赖：require_roles("admin")。角色是 users.role 里的值。"""
+
+    async def _check(principal: Principal = Depends(get_principal)) -> Principal:
+        if principal.role not in roles:
+            raise ApiError(ErrorCode.FORBIDDEN, "无权限执行此操作")
+        return principal
+
+    return _check
+
+
+async def kb_owned(kb_id: uuid.UUID):
+    """kb_id 归属校验：在 RLS 会话里查。
+
+    别的租户的知识库在这里查不到，和“不存在”无法区分，一律按 40401 返回，不泄露它是否存在。
+    返回 (id, name, embed_model_ver)，拿不到就抛 40401。
+    """
+    try:
+        tenant_id = current_tenant()
+    except RuntimeError as e:
+        raise ApiError(ErrorCode.UNAUTHENTICATED, "缺少租户上下文") from e
+    async with session_scope(tenant_id) as session:
+        row = (await session.execute(
+            select(KnowledgeBase.id, KnowledgeBase.name, KnowledgeBase.embed_model_ver)
+            .where(KnowledgeBase.id == kb_id))).first()
+    if row is None:
+        raise ApiError(ErrorCode.NOT_FOUND, f"知识库不存在: {kb_id}")
+    return row
