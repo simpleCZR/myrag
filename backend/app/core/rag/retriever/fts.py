@@ -27,12 +27,9 @@ def kb_filter(kb_ids: Sequence[str]) -> list[str]:
 
 
 def request_scope():
-    """请求级 session：有租户上下文 → SET app.current_tenant（RLS）；后台任务无上下文 → 不设。"""
-    try:
-        return session_scope(current_tenant())
-    except RuntimeError:
-        return session_scope(None)
-
+    """请求级 session：必须有租户上下文，SET app.current_tenant（RLS）。
+    后台任务没有上下文，构造 PGFtsSearch 时显式传 scope_factory=lambda: session_scope(None)。"""
+    return session_scope(current_tenant())
 
 def _or_tsquery(tokens: list[str]) -> str:
     """词元 → '如何' | '配置' | 'GPU'；每个词元加引号并转义，杜绝语法注入。"""

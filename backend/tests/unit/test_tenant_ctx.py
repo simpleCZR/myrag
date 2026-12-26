@@ -3,7 +3,7 @@
 import pytest
 
 from app.core.db.tenant_ctx import _stamp, clear_tenant, current_tenant, set_tenant
-
+from app.core.rag.retriever.fts import request_scope
 
 class _Obj:
     def __init__(self, tenant_id=None):
@@ -48,3 +48,12 @@ def test_stamp_rejects_mismatch():
 def test_stamp_without_context():
     with pytest.raises(RuntimeError, match="without tenant context"):
         _stamp(_Obj())
+
+def test_request_scope_requires_tenant_context():
+    with pytest.raises(RuntimeError, match="not set"):
+        request_scope()
+
+
+def test_request_scope_with_tenant_does_not_raise():
+    set_tenant("t1")
+    request_scope()
