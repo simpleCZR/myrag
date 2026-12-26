@@ -88,6 +88,8 @@ class Settings(BaseModel):
     profile: str = "single_laptop"
     jwt_secret: str = ""
     jwt_expire_minutes: int = 120
+    jwt_refresh_expire_minutes: int = 60 * 24 * 14   # refresh token 14 天；不落库，过期即作废
+    bcrypt_rounds: int = 12
     trace_retention_days: int = 30        # 附录A
     recycle_days: int = 7                 # 回收站保留期
     database: DatabaseConfig = DatabaseConfig()
