@@ -44,10 +44,17 @@ def test_factory_missing_capability_is_none(monkeypatch):
 
 
 def test_capability_report(monkeypatch):
+    """报告不实例化：配置齐全报 configured，装配后才报 ok；缺密钥不实例化也能报出来。"""
+    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
     factory.reset_for_test()
+
     rep = factory.capability_report()
-    assert rep["llm"] == "ok"
+    assert rep["llm"] == "configured"
     assert rep["vlm"].startswith("missing")
+
+    assert factory.get_llm() is not None
+    assert factory.capability_report()["llm"] == "ok"
+
 
 def test_no_provider_import_in_business_code():
     """架构守卫（红线 23）：业务代码只能经 core.models.factory 拿能力，
@@ -58,3 +65,22 @@ def test_no_provider_import_in_business_code():
         pytest.skip("业务目录尚未创建")
     offenders = [str(f) for f in files if "models.providers" in f.read_text(encoding="utf-8")]
     assert not offenders, f"业务代码直接引用 provider: {offenders}"
+
+def test_unknown_provider_degrades_instead_of_raising(monkeypatch, tmp_path):
+    """models.yaml 配了未实现的 provider：get() 返回 None，不抛异常（红线 18）。"""
+    import yaml
+    from app.core.models import factory
+
+    p = tmp_path / "models.yaml"
+    p.write_text(yaml.safe_dump({
+        "llm": {"provider": "does_not_exist", "model": "x"},
+        "parser": {"provider": "fake", "kind": "loader"},
+    }), encoding="utf-8")
+    monkeypatch.setenv("MODELS_YAML", str(p))
+    factory.reset_for_test()
+
+    assert factory.get_llm() is None
+    assert factory.get_loader() is not None
+    rep = factory.capability_report()
+    assert rep["llm"].startswith("missing:build failed")
+    assert factory.get("llm") is None  # 缓存了缺失，不会重复尝试装配

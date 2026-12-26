@@ -20,6 +20,14 @@ def build(config):
                     yield reply[i:i + 8]
         return FakeLLM()
 
+    if kind == "vlm":
+        class FakeVLM:
+            async def caption(self, image_bytes: bytes, prompt: str) -> str:
+                return f"[fake-vlm caption] {len(image_bytes)} bytes; prompt={prompt!r}"
+            async def answer(self, image_bytes: bytes, question: str, prompt: str) -> str:
+                return f"[fake-vlm answer] {question!r} ({len(image_bytes)} bytes)"
+        return FakeVLM()
+
     if kind == "text_embedding":
         class FakeTextEmbedder:
             model_ver = "fake-v1"
