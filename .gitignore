@@ -20,7 +20,7 @@ secrets/
 
 # 数据、模型、日志、缓存
 data/
-models/
+/models/
 *.log
 logs/
 *.sqlite3
