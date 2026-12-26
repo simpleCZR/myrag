@@ -13,6 +13,7 @@ def test_fts_column_and_index_present() -> None:
     assert isinstance(tsv.type, TSVECTOR)
     assert tsv.computed is not None
     assert "to_tsvector" in str(tsv.computed.sqltext)
+    assert "kind = 'child'" in str(tsv.computed.sqltext)   # 父块不进 FTS
 
     gin = [
         ix

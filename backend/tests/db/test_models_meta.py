@@ -38,10 +38,22 @@ def test_fk_ondelete_policy():
         assert fk.ondelete == action, f"{child}.{col} ondelete 应为 {action}"
 
 
-def test_chunks_unique_doc_seq():
+def test_chunks_unique_doc_kind_seq():
     cons = [c for c in Base.metadata.tables["chunks"].constraints
             if isinstance(c, UniqueConstraint)]
-    assert any({c2.name for c2 in c.columns} == {"doc_id", "seq"} for c in cons)
+    assert any({c2.name for c2 in c.columns} == {"doc_id", "kind", "seq"} for c in cons)
+
+
+def test_doc_status_values():
+    # 与迁移 a4c8e2f61d73 的库端枚举一致；没有 deleted
+    assert [s.value for s in models.DocStatus] == [
+        "uploading", "parsing", "indexing", "indexed", "partial", "failed"]
+
+
+def test_turn_route_values():
+    assert [r.value for r in models.TurnRoute] == [
+        "rag", "structured", "agent", "chitchat", "clarify"]
+
 
 
 def test_all_relationships_raise_on_lazy():

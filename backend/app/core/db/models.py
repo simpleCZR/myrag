@@ -21,11 +21,14 @@ def _uuid() -> uuid.UUID:
 
 
 class DocStatus(str, enum.Enum):
-    pending = "pending"        # 已入库待解析
+    uploading = "uploading"    # 已上传，尚未开始解析
     parsing = "parsing"
-    ready = "ready"
+    indexing = "indexing"
+    indexed = "indexed"
+    partial = "partial"       # 主体可检索，失败子项记在 documents.failed_items，可子项级重放
     failed = "failed"
     # 注意：没有 deleted。删除 = 快照入 recycle + 硬删本行
+
 
 
 class ChunkType(str, enum.Enum):
@@ -35,10 +38,12 @@ class ChunkType(str, enum.Enum):
 
 
 class TurnRoute(str, enum.Enum):
+    # 这是意图层的值。检索层 semantic / precise / hybrid 由 classify_route 产生，不存这里。
     rag = "rag"                # 1-1 知识问答
     structured = "structured"  # 1-2 精确数据
     agent = "agent"            # 1-3 执行类
     chitchat = "chitchat"
+    clarify = "clarify"        # 需用户澄清意图
 
 
 class ToolCallStatus(str, enum.Enum):
@@ -99,9 +104,10 @@ class Document(Base):
     mime_type: Mapped[str] = mapped_column(String(128))
     size_bytes: Mapped[int] = mapped_column(BigInteger)
     content_hash: Mapped[str] = mapped_column(String(64), index=True)   # sha256，去重
-    status: Mapped[DocStatus] = mapped_column(
-        Enum(DocStatus, name="doc_status"), default=DocStatus.pending)
+    status: Mapped[DocStatus] = mapped_column(Enum(DocStatus, name="doc_status"), default=DocStatus.uploading)
     error_msg: Mapped[str] = mapped_column(Text, default="")
+    failed_items: Mapped[list] = mapped_column(JSONB, default=list)   # [{type, id, reason, retry_count}]
+
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
@@ -115,33 +121,45 @@ class Document(Base):
 class Chunk(Base):
     __tablename__ = "chunks"
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
-    tenant_id: Mapped[str] = mapped_column(String(64), index=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), index=True)        # RLS 键
     doc_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("documents.id", ondelete="CASCADE"), index=True)
     chunk_type: Mapped[ChunkType] = mapped_column(Enum(ChunkType, name="chunk_type"))
-    seq: Mapped[int] = mapped_column(Integer)                    # 文档内顺序
+    # kind：parent = 生成用上下文；child = 检索单元（进 FTS / 向量）。见迁移 a4c8e2f61d73。
+    kind: Mapped[str] = mapped_column(String(16), default="child")
+    seq: Mapped[int] = mapped_column(Integer)                    # 同一文档、同一 kind 内的顺序
+    parent_seq: Mapped[int | None] = mapped_column(Integer)      # 子块指向父块的 seq
     content: Mapped[str] = mapped_column(Text)                   # 文本内容 / 表格 markdown 化
     token_count: Mapped[int] = mapped_column(Integer, default=0)
-    page_no: Mapped[int | None] = mapped_column(Integer)
+    page_no: Mapped[int | None] = mapped_column(Integer)          # 起始页
+    page_end: Mapped[int | None] = mapped_column(Integer)         # 结束页
+    text_offset: Mapped[int | None] = mapped_column(Integer)       # 在规范化全文中的 [start, end)
+    text_length: Mapped[int | None] = mapped_column(Integer)
     bbox: Mapped[dict | None] = mapped_column(JSONB)             # 表格/图片定位框
-    metadata_: Mapped[dict] = mapped_column("metadata", JSONB, default=dict)  # header_path 等
-    # 向量本体不在 PG：chroma collection id = f"{tenant_id}_{model_ver}"（共享 collection + 过滤）
+    metadata_: Mapped[dict] = mapped_column("metadata", JSONB, default=dict)  # header_path、placeholders 等
+    # 向量本体在 chroma：collection = rag_{model_ver}，id = chunks.id，过滤靠 documents.kb_id
     vector_id: Mapped[str | None] = mapped_column(String(128), index=True)
     # 全文检索（jieba 预分词）：content_seg 由 before_insert/before_update 监听器从 content 派生，
-    # tsv 是 PG 生成列，随行维护；仅 fts.py 的裸 SQL 读它
+    # tsv 是 PG 生成列；父块恒为空向量。仅 fts.py 的裸 SQL 读它
     content_seg: Mapped[str | None] = mapped_column(Text)
     tsv: Mapped[str | None] = mapped_column(
-        TSVECTOR, Computed("to_tsvector('simple', coalesce(content_seg, ''))", persisted=True),
+        TSVECTOR,
+        Computed("to_tsvector('simple',"
+                 " CASE WHEN kind = 'child' THEN coalesce(content_seg, '') ELSE '' END)",
+                 persisted=True),
         deferred=True)
 
     __table_args__ = (
-        UniqueConstraint("doc_id", "seq"),
+        UniqueConstraint("doc_id", "kind", "seq", name="uq_chunks_doc_kind_seq"),
+        CheckConstraint("kind IN ('parent', 'child')", name=conv("chk_chunks_kind")),
         Index("ix_chunks_tenant_type", "tenant_id", "chunk_type"),
+        Index("ix_chunks_doc_parent", "doc_id", "parent_seq"),
         Index("ix_chunks_tsv", "tsv", postgresql_using="gin"),
         _tenant_not_empty(),
     )
 
     doc = relationship("Document", back_populates="chunks", lazy="raise")
+
 
 
 
