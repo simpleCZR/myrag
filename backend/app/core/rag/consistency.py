@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Protocol
 
-from app.core.config.constants import DocStatus
+from app.core.db.models import DocStatus
 
 
 class SyncStep(StrEnum):

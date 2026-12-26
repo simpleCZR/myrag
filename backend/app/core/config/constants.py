@@ -1,4 +1,4 @@
-"""全局常量：错误码 / 状态机枚举 / SSE 事件名 —— 对齐 v4.1 §3.2、§3.5"""
+"""全局常量：错误码 / 进程内状态 / SSE 事件名 / 检索路标签。带持久化值的枚举只在 db.models 定义一份，业务代码从那里导入。"""
 from enum import StrEnum
 
 
@@ -7,16 +7,6 @@ class IntEnumLike(int):
 
 class ErrorCode(IntEnumLike):  # 占位，防循环依赖，正式值步骤2落
     pass
-
-class DocStatus(StrEnum):
-    UPLOADING = "uploading"
-    PARSING = "parsing"
-    INDEXING = "indexing"
-    INDEXED = "indexed"
-    PARTIAL = "partial"
-    FAILED = "failed"
-    DELETED = "deleted"
-
 
 class TurnStatus(StrEnum):
     RUNNING = "running"
@@ -43,9 +33,3 @@ class Route(StrEnum):
     CHAT = "chat"
     CLARIFY = "clarify"
 
-
-# 确定性 id（红线 11：hash(doc_id+位置+内容)），步骤3起使用
-def deterministic_id(*parts: str) -> str:
-    import hashlib
-    h = hashlib.sha1("\x00".join(parts).encode()).hexdigest()
-    return f"{h[:32]}"

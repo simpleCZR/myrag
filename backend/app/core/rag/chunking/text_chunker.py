@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
-from app.core.config.constants import deterministic_id
+from app.core.utils.ids import deterministic_id
 from app.core.rag.chunking.base import Chunk, ChunkConfig, Placeholder
 
 _SENT_RE = re.compile(r"[^。！？!?；;\n]*[。！？!?；;\n]?")

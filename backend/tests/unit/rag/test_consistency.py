@@ -1,7 +1,7 @@
 """M03-② consistency UT：并行双写、重试、部分失败、规范化、fail-fast。"""
 import pytest
 
-from app.core.config.constants import DocStatus
+from app.core.db.models import DocStatus
 from app.core.rag.consistency import (
     ALL_STEPS, ChunkWrite, PartialWriteError, StepOutcome, SyncStep, normalize_plan, sync_chunks,
 )
