@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-
+import uuid
 
 @dataclass(frozen=True)
 class Placeholder:
@@ -10,7 +10,6 @@ class Placeholder:
     kind: str      # "TABLE" | "FIG"
     ref: str       # 占位符引用名
     offset: int    # content 内的字符偏移
-
 
 @dataclass
 class Chunk:
@@ -20,8 +19,7 @@ class Chunk:
     page_no: tuple[int, int]                # (起始页, 结束页)
     parent_seq: int | None = None           # 子块指向父块 seq；父块为 None
     placeholders: list[Placeholder] = field(default_factory=list)
-    id: str = ""                            # 由 TextChunker.build_ids 填充
-
+    id: uuid.UUID | None = None               # 由 TextChunker.build_ids 填充（确定性 UUID，与 chunks.id 一致）
 
 @dataclass(frozen=True)
 class ChunkConfig:

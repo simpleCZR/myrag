@@ -144,7 +144,7 @@ def test_build_chunk_writes():
     children = _children()
     vecs = [[float(i), 1.0] for i in range(len(children))]
     writes = build_chunk_writes("docA", "kb9", children, vecs)
-    assert [w.id for w in writes] == [c.id for c in children]
+    assert [w.id for w in writes] == [str(c.id) for c in children]
     w = writes[0]
     assert w.metadata["kb_id"] == "kb9" and w.metadata["parent_seq"] == children[0].parent_seq
     assert w.metadata["text_offset"] == children[0].text_offset
@@ -208,6 +208,6 @@ async def test_end_to_end_chunks_to_search():
     assert report.doc_status.value == "indexed" and col.count() == len(children)
 
     hits = await ChromaVectorStore(col, svc.model_ver).search(vecs[0], 3, ["kb9"])
-    assert hits[0].id == children[0].id
+    assert hits[0].id == str(children[0].id)
     assert hits[0].metadata["text_offset"] == children[0].text_offset    # 偏移经编码/解码无损
     assert hits[0].metadata["parent_seq"] == children[0].parent_seq

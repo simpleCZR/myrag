@@ -19,9 +19,10 @@ def build_chunk_writes(doc_id: str, kb_id: str, children: Sequence[Chunk],
         if not c.id:
             raise ValueError("子块缺 id：必须先 TextChunker.build_ids")
         out.append(ChunkWrite(
-            id=c.id, doc_id=doc_id, content=c.content, embedding=list(vec),
-            metadata={"kb_id": kb_id, "chunk_id": c.id, "kind": "child",
-                      "parent_seq": c.parent_seq,
+            id=str(c.id), doc_id=doc_id, content=c.content, embedding=list(vec),
+            metadata={"kb_id": kb_id, "chunk_id": str(c.id), "kind": "child", "chunk_type": "text",
+                      "seq": c.seq, "parent_seq": c.parent_seq,
                       "page_start": c.page_no[0], "page_end": c.page_no[1],
                       "text_offset": c.text_offset}))
+
     return out

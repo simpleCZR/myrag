@@ -8,7 +8,7 @@ from typing import Protocol, runtime_checkable
 
 @dataclass(frozen=True)
 class VectorItem:
-    id: str                                   # chunk 确定性 id，幂等锚点
+    id: str                                   # chunk 确定性 id 的字符串形式（chroma 只接受 str），幂等锚点
     embedding: Sequence[float]
     metadata: Mapping[str, object]            # 必含 doc_id / kb_id / content；emb_ver 缺省取 collection 的 model_ver
 

@@ -19,8 +19,8 @@ class VectorSyncBackend:
         if not w.embedding:
             raise ValueError(f"chunk {w.id} 缺向量")
         meta = dict(w.metadata)
-        meta.update(chunk_id=w.id, doc_id=w.doc_id, content=w.content, emb_ver=self._model_ver)
-        return VectorItem(id=w.id, embedding=w.embedding, metadata=meta)
+        meta.update(chunk_id=str(w.id), doc_id=str(w.doc_id), content=w.content, emb_ver=self._model_ver)
+        return VectorItem(id=str(w.id), embedding=w.embedding, metadata=meta)
 
     async def apply(self, upserts: Sequence[ChunkWrite], deletes: Sequence[str]) -> int:
         items = [self._item(w) for w in upserts]       # 先校验整批

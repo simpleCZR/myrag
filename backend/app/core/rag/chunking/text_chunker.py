@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
-from app.core.utils.ids import deterministic_id
+from app.core.utils.ids import deterministic_uuid
 from app.core.rag.chunking.base import Chunk, ChunkConfig, Placeholder
 
 _SENT_RE = re.compile(r"[^。！？!?；;\n]*[。！？!?；;\n]?")
@@ -136,4 +136,4 @@ class TextChunker:
     def build_ids(self, doc_id: str, chunks: Sequence[Chunk]) -> None:
         for c in chunks:
             kind = "parent" if c.parent_seq is None else "child"
-            c.id = deterministic_id(doc_id, kind, str(c.text_offset[0]), c.content)
+            c.id = deterministic_uuid(doc_id, kind, str(c.text_offset[0]), c.content)
