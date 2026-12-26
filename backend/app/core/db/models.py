@@ -6,7 +6,7 @@ from datetime import datetime
 
 from sqlalchemy import (
     BigInteger, Boolean, DateTime, Enum, ForeignKey, Index,
-    Integer, String, Text, UniqueConstraint, func,
+    Integer, String, Text, UniqueConstraint, func, Computed, CheckConstraint
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID, TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -14,7 +14,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.db.base import Base
 from sqlalchemy import event
 from sqlalchemy.orm.attributes import get_history
-from sqlalchemy import Computed
+from sqlalchemy.sql.elements import conv
 
 def _uuid() -> uuid.UUID:
     return uuid.uuid4()
@@ -56,6 +56,9 @@ class AgentTaskStatus(str, enum.Enum):
     failed = "failed"
     cancelled = "cancelled"
 
+def _tenant_not_empty() -> CheckConstraint:
+    """与迁移 b7e2c4d81a90 的库端约束同名，保持 ORM 元数据与库一致。"""
+    return CheckConstraint("tenant_id <> ''", name=conv("chk_tenant_id_not_empty"))
 
 # ───────────────────────── 1. users ─────────────────────────
 class User(Base):
@@ -67,7 +70,7 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(String(256))
     role: Mapped[str] = mapped_column(String(32), default="member")         # admin/member/readonly
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-
+    __table_args__ = (_tenant_not_empty(),)
 
 # ──────────────────── 2. knowledge_bases ────────────────────
 class KnowledgeBase(Base):
@@ -79,7 +82,7 @@ class KnowledgeBase(Base):
     embed_model_ver: Mapped[str] = mapped_column(String(64))     # ★建库即固化 model_ver（红线 10）
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
-    __table_args__ = (UniqueConstraint("tenant_id", "name"),)
+    __table_args__ = (UniqueConstraint("tenant_id", "name"), _tenant_not_empty())
 
     documents = relationship("Document", back_populates="kb", lazy="raise")
 
@@ -102,6 +105,7 @@ class Document(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+    __table_args__ = (_tenant_not_empty(),)
 
     kb = relationship("KnowledgeBase", back_populates="documents", lazy="raise")
     chunks = relationship("Chunk", back_populates="doc", lazy="raise")
@@ -134,6 +138,7 @@ class Chunk(Base):
         UniqueConstraint("doc_id", "seq"),
         Index("ix_chunks_tenant_type", "tenant_id", "chunk_type"),
         Index("ix_chunks_tsv", "tsv", postgresql_using="gin"),
+        _tenant_not_empty(),
     )
 
     doc = relationship("Document", back_populates="chunks", lazy="raise")
@@ -150,6 +155,7 @@ class ChatSession(Base):
         ForeignKey("users.id", ondelete="SET NULL"), index=True)   # 归属记录：删用户不删会话
     title: Mapped[str] = mapped_column(String(256), default="新会话")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    __table_args__ = (_tenant_not_empty(),)
 
     turns = relationship("Turn", back_populates="session", lazy="raise")
     agent_tasks = relationship("AgentTask", back_populates="session", lazy="raise")
@@ -172,7 +178,7 @@ class Turn(Base):
     citations: Mapped[list] = mapped_column(JSONB, default=list) # [{chunk_id, doc_id, page_no}]
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
-    __table_args__ = (UniqueConstraint("session_id", "seq"),)
+    __table_args__ = (UniqueConstraint("session_id", "seq"), _tenant_not_empty())
 
     session = relationship("ChatSession", back_populates="turns", lazy="raise")
     agent_task = relationship("AgentTask", back_populates="turns", lazy="raise")
@@ -195,6 +201,7 @@ class ToolCall(Base):
     error_msg: Mapped[str] = mapped_column(Text, default="")
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (_tenant_not_empty(),)
 
     turn = relationship("Turn", back_populates="tool_calls", lazy="raise")
 
@@ -222,6 +229,7 @@ class AgentTask(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+    __table_args__ = (_tenant_not_empty(),)
 
     session = relationship("ChatSession", back_populates="agent_tasks", lazy="raise")
     turns = relationship("Turn", back_populates="agent_task", lazy="raise")
@@ -239,6 +247,7 @@ class Trace(Base):
     span_name: Mapped[str] = mapped_column(String(128))              # e.g. rewrite / retrieve / rerank
     span_data: Mapped[dict] = mapped_column(JSONB)                   # 耗时/入参摘要/命中数
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    __table_args__ = (_tenant_not_empty(),)
 
 
 # ───────────────────── 9. schema_registry ───────────────────
@@ -254,7 +263,7 @@ class SchemaRegistry(Base):
     row_count_approx: Mapped[int] = mapped_column(BigInteger, default=0)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
 
-    __table_args__ = (UniqueConstraint("tenant_id", "table_name", "dsn_alias"),)
+    __table_args__ = (UniqueConstraint("tenant_id", "table_name", "dsn_alias"), _tenant_not_empty())
 
 
 # ───────────────────────── 10. audit_logs ───────────────────
@@ -268,6 +277,7 @@ class AuditLog(Base):
     target: Mapped[str] = mapped_column(String(256), default="")
     detail: Mapped[dict] = mapped_column(JSONB, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    __table_args__ = (_tenant_not_empty(),)
 
 
 # ────────────────────────── 11. recycle ─────────────────────
@@ -283,6 +293,7 @@ class Recycle(Base):
     row_snapshot: Mapped[dict] = mapped_column(JSONB)
     deleted_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     deleted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    __table_args__ = (_tenant_not_empty(),)
 
 def _sync_content_seg(target: Chunk, is_insert: bool) -> None:
     """content_seg 永远由 content 派生（jieba 分词，方案 B）；与行写入同一事务。"""
