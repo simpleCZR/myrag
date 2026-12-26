@@ -16,6 +16,8 @@ _current: ContextVar[str | None] = ContextVar("current_tenant", default=None)
 
 
 def set_tenant(tenant_id: str) -> None:
+    if not isinstance(tenant_id, str) or not tenant_id.strip():
+        raise ValueError("tenant_id must be a non-empty string")
     _current.set(tenant_id)
 
 
