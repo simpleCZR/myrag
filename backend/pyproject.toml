@@ -1,0 +1,49 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rag-backend"
+version = "0.1.0"
+description = "Enterprise RAG + Agent system backend"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "pydantic>=2.8",
+    "pydantic-settings>=2.4",
+    "python-multipart>=0.0.9",
+    "PyYAML>=6.0",
+    # --- 步骤2起使用（想先瘦身可暂时注释） ---
+    "asyncpg>=0.29",
+    "sqlalchemy[asyncio]>=2.0",
+    "redis>=5.0",
+    "jieba>=0.42",
+    "tenacity>=8.3",
+    "structlog>=24.1",
+    # --- Agent 图编排，步骤 5.5 起使用 ---
+    "langgraph>=0.2",
+    "langchain-core>=0.3",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.2",
+    "pytest-asyncio>=0.23",
+    "httpx>=0.27",
+]
+# 本地模型底座（用到时再装，torch 体积大）
+local-models = [
+    "sentence-transformers>=3.0",
+    "paddleocr>=2.8",
+    "docling>=2.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["app*"]          # 只打包 app；configs/tests/deploy 不进包
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"   # 新增

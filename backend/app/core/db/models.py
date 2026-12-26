@@ -1,0 +1,303 @@
+from __future__ import annotations
+
+import enum
+import uuid
+from datetime import datetime
+
+from sqlalchemy import (
+    BigInteger, Boolean, DateTime, Enum, ForeignKey, Index,
+    Integer, String, Text, UniqueConstraint, func,
+)
+from sqlalchemy.dialects.postgresql import JSONB, UUID, TSVECTOR
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.core.db.base import Base
+from sqlalchemy import event
+from sqlalchemy.orm.attributes import get_history
+from sqlalchemy import Computed
+
+def _uuid() -> uuid.UUID:
+    return uuid.uuid4()
+
+
+class DocStatus(str, enum.Enum):
+    pending = "pending"        # 已入库待解析
+    parsing = "parsing"
+    ready = "ready"
+    failed = "failed"
+    # 注意：没有 deleted。删除 = 快照入 recycle + 硬删本行
+
+
+class ChunkType(str, enum.Enum):
+    text = "text"
+    table = "table"
+    image_ref = "image_ref"    # 图片引用：PG 存 bbox+caption，视觉向量在 chroma
+
+
+class TurnRoute(str, enum.Enum):
+    rag = "rag"                # 1-1 知识问答
+    structured = "structured"  # 1-2 精确数据
+    agent = "agent"            # 1-3 执行类
+    chitchat = "chitchat"
+
+
+class ToolCallStatus(str, enum.Enum):
+    running = "running"
+    ok = "ok"
+    failed = "failed"
+    skipped = "skipped"
+
+
+class AgentTaskStatus(str, enum.Enum):
+    planning = "planning"
+    running = "running"
+    waiting_user = "waiting_user"   # 需用户确认/补参，挂起可跨会话恢复
+    done = "done"
+    failed = "failed"
+    cancelled = "cancelled"
+
+
+# ───────────────────────── 1. users ─────────────────────────
+class User(Base):
+    __tablename__ = "users"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    tenant_id: Mapped[str] = mapped_column(String(64), index=True)          # RLS key
+    username: Mapped[str] = mapped_column(
+        String(128), unique=True)   # 全局账号体系：用户名全局唯一，租户只隔离数据
+    password_hash: Mapped[str] = mapped_column(String(256))
+    role: Mapped[str] = mapped_column(String(32), default="member")         # admin/member/readonly
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+# ──────────────────── 2. knowledge_bases ────────────────────
+class KnowledgeBase(Base):
+    __tablename__ = "knowledge_bases"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    tenant_id: Mapped[str] = mapped_column(String(64), index=True)
+    name: Mapped[str] = mapped_column(String(128))
+    description: Mapped[str] = mapped_column(Text, default="")
+    embed_model_ver: Mapped[str] = mapped_column(String(64))     # ★建库即固化 model_ver（红线 10）
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (UniqueConstraint("tenant_id", "name"),)
+
+    documents = relationship("Document", back_populates="kb", lazy="raise")
+
+
+# ───────────────────────── 3. documents ─────────────────────
+class Document(Base):
+    __tablename__ = "documents"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    tenant_id: Mapped[str] = mapped_column(String(64), index=True)
+    kb_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("knowledge_bases.id", ondelete="CASCADE"), index=True)
+    filename: Mapped[str] = mapped_column(String(512))
+    storage_key: Mapped[str] = mapped_column(String(1024))       # 对象存储 key（local: 相对路径）
+    mime_type: Mapped[str] = mapped_column(String(128))
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    content_hash: Mapped[str] = mapped_column(String(64), index=True)   # sha256，去重
+    status: Mapped[DocStatus] = mapped_column(
+        Enum(DocStatus, name="doc_status"), default=DocStatus.pending)
+    error_msg: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    kb = relationship("KnowledgeBase", back_populates="documents", lazy="raise")
+    chunks = relationship("Chunk", back_populates="doc", lazy="raise")
+
+
+# ───────────────────────── 4. chunks ────────────────────────
+class Chunk(Base):
+    __tablename__ = "chunks"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    tenant_id: Mapped[str] = mapped_column(String(64), index=True)
+    doc_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("documents.id", ondelete="CASCADE"), index=True)
+    chunk_type: Mapped[ChunkType] = mapped_column(Enum(ChunkType, name="chunk_type"))
+    seq: Mapped[int] = mapped_column(Integer)                    # 文档内顺序
+    content: Mapped[str] = mapped_column(Text)                   # 文本内容 / 表格 markdown 化
+    token_count: Mapped[int] = mapped_column(Integer, default=0)
+    page_no: Mapped[int | None] = mapped_column(Integer)
+    bbox: Mapped[dict | None] = mapped_column(JSONB)             # 表格/图片定位框
+    metadata_: Mapped[dict] = mapped_column("metadata", JSONB, default=dict)  # header_path 等
+    # 向量本体不在 PG：chroma collection id = f"{tenant_id}_{model_ver}"（共享 collection + 过滤）
+    vector_id: Mapped[str | None] = mapped_column(String(128), index=True)
+    # 全文检索（jieba 预分词）：content_seg 由 before_insert/before_update 监听器从 content 派生，
+    # tsv 是 PG 生成列，随行维护；仅 fts.py 的裸 SQL 读它
+    content_seg: Mapped[str | None] = mapped_column(Text)
+    tsv: Mapped[str | None] = mapped_column(
+        TSVECTOR, Computed("to_tsvector('simple', coalesce(content_seg, ''))", persisted=True),
+        deferred=True)
+
+    __table_args__ = (
+        UniqueConstraint("doc_id", "seq"),
+        Index("ix_chunks_tenant_type", "tenant_id", "chunk_type"),
+        Index("ix_chunks_tsv", "tsv", postgresql_using="gin"),
+    )
+
+    doc = relationship("Document", back_populates="chunks", lazy="raise")
+
+
+
+# ───────────────────────── 5. sessions ──────────────────────
+# 会话三层模型：session → turn → tool_calls；agent 任务横挂在 session 之上
+class ChatSession(Base):
+    __tablename__ = "sessions"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    tenant_id: Mapped[str] = mapped_column(String(64), index=True)
+    user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True)   # 归属记录：删用户不删会话
+    title: Mapped[str] = mapped_column(String(256), default="新会话")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    turns = relationship("Turn", back_populates="session", lazy="raise")
+    agent_tasks = relationship("AgentTask", back_populates="session", lazy="raise")
+
+
+# ───────────────────────── 6. turns ─────────────────────────
+class Turn(Base):
+    __tablename__ = "turns"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    tenant_id: Mapped[str] = mapped_column(String(64), index=True)
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("sessions.id", ondelete="CASCADE"), index=True)
+    agent_task_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("agent_tasks.id", ondelete="SET NULL"), index=True)  # 1-3 任务挂接，删任务留历史
+    seq: Mapped[int] = mapped_column(Integer)                    # 会话内轮次序号
+    question: Mapped[str] = mapped_column(Text)
+    answer: Mapped[str] = mapped_column(Text, default="")
+    route: Mapped[TurnRoute | None] = mapped_column(Enum(TurnRoute, name="turn_route"))
+    degraded: Mapped[dict] = mapped_column(JSONB, default=dict)  # 本轮实际降级项（回放用）
+    citations: Mapped[list] = mapped_column(JSONB, default=list) # [{chunk_id, doc_id, page_no}]
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (UniqueConstraint("session_id", "seq"),)
+
+    session = relationship("ChatSession", back_populates="turns", lazy="raise")
+    agent_task = relationship("AgentTask", back_populates="turns", lazy="raise")
+    tool_calls = relationship("ToolCall", back_populates="turn", lazy="raise")
+
+
+# ───────────────────── 7. tool_calls ────────────────────────
+class ToolCall(Base):
+    __tablename__ = "tool_calls"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    tenant_id: Mapped[str] = mapped_column(String(64), index=True)
+    turn_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("turns.id", ondelete="CASCADE"), index=True)
+    seq: Mapped[int] = mapped_column(Integer)
+    tool_name: Mapped[str] = mapped_column(String(128))
+    args: Mapped[dict] = mapped_column(JSONB, default=dict)
+    result: Mapped[dict | None] = mapped_column(JSONB)
+    status: Mapped[ToolCallStatus] = mapped_column(
+        Enum(ToolCallStatus, name="tool_call_status"), default=ToolCallStatus.running)
+    error_msg: Mapped[str] = mapped_column(Text, default="")
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    turn = relationship("Turn", back_populates="tool_calls", lazy="raise")
+
+
+# ──────────────── 7.x agent_tasks（★新增） ───────────────────
+class AgentTask(Base):
+    """1-3 Agent 执行任务：跨 turn 的追踪维度。
+    一个任务可跨越多个 turn / 多个 session（用户隔天说"继续"仍能接上）；
+    每轮 turn 产生一次 step 推进，step 明细记在 tool_calls（经 turn_id 关联）；
+    恢复锚点 = tenant 内 status IN (running, waiting_user) 按 updated_at 倒序。"""
+    __tablename__ = "agent_tasks"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    tenant_id: Mapped[str] = mapped_column(String(64), index=True)
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("sessions.id", ondelete="CASCADE"), index=True)   # 创建任务的会话
+    goal: Mapped[str] = mapped_column(Text)                          # 用户目标原话
+    plan: Mapped[list] = mapped_column(JSONB, default=list)          # [{step_no, desc, tool, status}]
+    status: Mapped[AgentTaskStatus] = mapped_column(
+        Enum(AgentTaskStatus, name="agent_task_status"),
+        default=AgentTaskStatus.planning)
+    step_cursor: Mapped[int] = mapped_column(Integer, default=0)     # 当前推进到第几步
+    context: Mapped[dict] = mapped_column(JSONB, default=dict)       # 跨轮记忆（变量、中间产物）
+    result: Mapped[dict | None] = mapped_column(JSONB)
+    error_msg: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    session = relationship("ChatSession", back_populates="agent_tasks", lazy="raise")
+    turns = relationship("Turn", back_populates="agent_task", lazy="raise")
+
+
+# ───────────────────────── 8. traces ────────────────────────
+# trace 保留期（如 30 天）由 pg_cron/清理任务删除；本表只管写入
+class Trace(Base):
+    __tablename__ = "traces"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    tenant_id: Mapped[str] = mapped_column(String(64), index=True)
+    turn_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("turns.id", ondelete="SET NULL"), index=True)     # 删 turn 保留 trace
+    trace_id: Mapped[str] = mapped_column(String(64), index=True)    # 贯穿一次请求
+    span_name: Mapped[str] = mapped_column(String(128))              # e.g. rewrite / retrieve / rerank
+    span_data: Mapped[dict] = mapped_column(JSONB)                   # 耗时/入参摘要/命中数
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+# ───────────────────── 9. schema_registry ───────────────────
+# 1-2 精确数据路由：注册业务表元信息，供 NL2SQL 用
+class SchemaRegistry(Base):
+    __tablename__ = "schema_registry"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), index=True)
+    table_name: Mapped[str] = mapped_column(String(128))
+    dsn_alias: Mapped[str] = mapped_column(String(64))               # 引用 settings.database.business_dsns 别名
+    owner_dept: Mapped[str] = mapped_column(String(128), default="")  # ★部门级权限校验用
+    columns: Mapped[list] = mapped_column(JSONB)                     # [{name, type, comment}]
+    row_count_approx: Mapped[int] = mapped_column(BigInteger, default=0)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+
+    __table_args__ = (UniqueConstraint("tenant_id", "table_name", "dsn_alias"),)
+
+
+# ───────────────────────── 10. audit_logs ───────────────────
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+    id: Mapped[BigInteger] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), index=True)
+    user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"))                 # 审计留痕，删用户置空
+    action: Mapped[str] = mapped_column(String(64))                  # login/upload/delete/query...
+    target: Mapped[str] = mapped_column(String(256), default="")
+    detail: Mapped[dict] = mapped_column(JSONB, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+# ────────────────────────── 11. recycle ─────────────────────
+# 回收站（唯一删除通道）：删除一律走服务层 delete_to_recycle()——
+# 先把原行快照写入本表，再删原行。原表不存在"软删状态"，
+# 任何查询都不需要 status != 'deleted' 之类的过滤。
+class Recycle(Base):
+    __tablename__ = "recycle"
+    id: Mapped[BigInteger] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), index=True)
+    source_table: Mapped[str] = mapped_column(String(64), index=True)   # documents/chunks/sessions...
+    source_pk: Mapped[str] = mapped_column(String(64))
+    row_snapshot: Mapped[dict] = mapped_column(JSONB)
+    deleted_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    deleted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+def _sync_content_seg(target: Chunk, is_insert: bool) -> None:
+    """content_seg 永远由 content 派生（jieba 分词，方案 B）；与行写入同一事务。"""
+    if not is_insert and not get_history(target, "content").has_changes():
+        return                                       # 本次 content 没变，不重算
+    from app.core.rag.segment import segment          # 延迟导入：避免 db ↔ rag 的导入环
+    target.content_seg = " ".join(segment(target.content or ""))
+
+
+@event.listens_for(Chunk, "before_insert")
+def _chunk_content_seg_insert(mapper, connection, target: Chunk) -> None:
+    _sync_content_seg(target, True)
+
+
+@event.listens_for(Chunk, "before_update")
+def _chunk_content_seg_update(mapper, connection, target: Chunk) -> None:
+    _sync_content_seg(target, False)
+

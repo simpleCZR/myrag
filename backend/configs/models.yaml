@@ -1,0 +1,65 @@
+# =============================================================
+# models.yaml —— 模型底座唯一事实源（§2.5）
+# 换底座 = 只改本文件 + 重启，业务代码零 diff（红线 23）
+# capability 未配置 = 该能力缺失 → 降级矩阵接管（factory 返回 None）
+# reranker 未配置 = 检索自动用 RRF 序（无开关，固定规则）
+# =============================================================
+
+# --- 开发期配置：全 fake 底座，零外部依赖跑通步骤 1~6 ---
+llm:
+  provider: fake
+  kind: llm
+
+text_embedding:
+  provider: fake
+  kind: text_embedding
+  model_ver: fake-v1             # model_ver 内嵌 collection 名（红线 10），换模型必改
+
+visual_embedding:
+  provider: fake
+  kind: visual_embedding
+  model_ver: fake-vis-v1
+
+parser:
+  provider: fake
+  kind: loader
+
+# --- 真实底座切换示例（注释保留，按需解开并替换上方 fake 配置） ---
+# llm:
+#   provider: dashscope          # dashscope / deepseek / openai / ollama(本地)
+#   model: qwen-max
+#   api_key_env: DASHSCOPE_API_KEY
+# fallback_chain:                # 顺序兜底（§3.4.5，5-8）
+#   - { provider: deepseek, model: deepseek-chat, api_key_env: DEEPSEEK_API_KEY }
+#   - { provider: openai, model: gpt-4o-mini, api_key_env: OPENAI_API_KEY }
+
+# vlm:
+#   provider: dashscope          # dashscope(qwen-vl-max) / openai(gpt-4o) / local(qwen2.5-vl-7b)
+#   model: qwen-vl-max
+#   api_key_env: DASHSCOPE_API_KEY
+
+# text_embedding:
+#   provider: local              # local(bge-m3) / api(azure-openai / dashscope)
+#   model: bge-m3
+#   model_ver: bge-m3-v1
+#   device: gpu                  # gpu 不可达自动落 cpu（gpu_manager 接管）
+
+# visual_embedding:
+#   provider: local              # local(clip) / local(siglip)
+#   model: siglip
+#   model_ver: siglip-v1
+#   device: gpu
+
+# reranker:                      # 未配即 RRF 序
+#   provider: local              # local(bge-reranker) / api(jina)
+#   model: bge-reranker-v2-m3
+#   device: gpu
+#   lazy_load: true
+
+# ocr:
+#   provider: paddleocr
+#   device: gpu
+#   lazy_load: true
+
+# parser:
+#   provider: docling            # docling / mineru

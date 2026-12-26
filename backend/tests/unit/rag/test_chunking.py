@@ -1,0 +1,100 @@
+"""M03-① chunking UT：parent-child 结构、偏移坐标系、确定性 id、占位符完整性。"""
+import pytest
+
+from app.core.rag.chunking import ChunkConfig, TextChunker
+from app.core.rag.chunking.text_chunker import document_text
+
+CFG = ChunkConfig(parent_size=200, child_size=50, child_overlap=0)
+
+
+def blocks(*texts: str, page: int = 1) -> list[dict]:
+    return [{"type": "text", "text": t, "page_no": page} for t in texts]
+
+
+# ─────────────── 结构与尺寸 ───────────────
+def test_parent_child_sizes_and_linkage():
+    text = "第一句。第二句。第三句。第四句。" * 30          # 单 block 360 字 > parent 200 → 硬切
+    parents, children = TextChunker(CFG).split(blocks(text))
+    assert len(parents) >= 2 and all(len(p.content) <= 200 for p in parents)
+    assert children and all(len(c.content) <= 50 for c in children)
+    assert {c.parent_seq for c in children} == set(range(len(parents)))
+    for c in children:
+        assert parents[c.parent_seq].text_offset[0] <= c.text_offset[0] < c.text_offset[1] <= parents[c.parent_seq].text_offset[1]
+
+
+def test_parents_cover_document_text_in_order():
+    bl = blocks("甲" * 80, "乙" * 80, "丙" * 80)             # 每 80 字：甲+乙 装进一个父块，丙单独
+    full = document_text(bl)
+    parents, _ = TextChunker(CFG).split(bl)
+    assert parents[0].content == "甲" * 80 + "\n\n" + "乙" * 80
+    assert parents[1].content == "丙" * 80
+    assert [(s, e) for s, e in (p.text_offset for p in parents)] == [(0, 162), (164, 244)]
+    full = document_text(bl)
+    assert all(full[s:e] == p.content for p in parents for s, e in [p.text_offset])
+
+
+def test_children_tile_parent_without_overlap():
+    bl = blocks("。".join(f"句子{i}" for i in range(40)) + "。")
+    parents, children = TextChunker(CFG).split(bl)
+    pc = parents[0]
+    cs = [c for c in children if c.parent_seq == pc.seq]
+    assert cs[0].text_offset[0] == pc.text_offset[0]
+    assert cs[-1].text_offset[1] == pc.text_offset[1]
+    assert all(a.text_offset[1] == b.text_offset[0] for a, b in zip(cs, cs[1:]))   # overlap=0 → 无缝
+
+
+def test_empty_and_blank_input():
+    assert TextChunker(CFG).split([]) == ([], [])
+    assert TextChunker(CFG).split(blocks("", "   ")) == ([], [])
+
+
+# ─────────────── 页码 ───────────────
+def test_page_range_spans_blocks():
+    bl = [{"type": "text", "text": "a" * 80, "page_no": 1}, {"type": "text", "text": "b" * 80, "page_no": 7}]
+    parents, children = TextChunker(CFG).split(bl)
+    assert parents[0].page_no == (1, 7)
+    assert children[-1].page_no == (7, 7)
+
+
+# ─────────────── 占位符 ───────────────
+def test_placeholders_recorded_and_never_split():
+    bl = blocks("前文。[[TABLE:t1]] 后文。[[FIG:f1]] 结尾。" * 5)
+    parents, children = TextChunker(CFG).split(bl)
+    hits = [p for c in children for p in c.placeholders]
+    assert {(p.kind, p.ref) for p in hits} == {("TABLE", "t1"), ("FIG", "f1")}
+    for c in children:                                   # 边界没切在占位符中间
+        assert c.content.count("[[") == c.content.count("]]")
+    for c in children:
+        for p in c.placeholders:
+            assert c.content[p.offset:].startswith(f"[[{p.kind}:{p.ref}]]")
+
+
+# ─────────────── 确定性 id（红线 11） ───────────────
+def test_ids_deterministic_and_content_sensitive():
+    cfg = ChunkConfig(parent_size=100, child_size=30, child_overlap=0)   # 60 字 / 66 字 → 各自成父块
+
+    def ids(*texts: str) -> list[str]:
+        parents, children = TextChunker(cfg).split(blocks(*texts))
+        TextChunker(cfg).build_ids("docA", parents + children)
+        return [c.id for c in parents + children]
+
+    a = ids("第一段内容。" * 10, "第二段内容。" * 10)
+    b = ids("第一段内容。" * 10, "第二段内容。" * 10)
+    assert a == b                       # 同输入同 id
+
+    c = ids("第一段内容。" * 10, "第二段内容X。" * 10)
+    assert a[0] == c[0]                 # 父块 0（只含第一段）id 不变
+    assert a[1] != c[1]                 # 父块 1（第二段内容改了）id 改变
+    assert a[2] == c[2]                 # 父块 0 的首个子块也不受影响
+    assert a != c
+
+
+
+
+def test_ids_depend_on_doc_id():
+    bl = blocks("内容。" * 20)
+    c1 = TextChunker(CFG).split(bl)[1]
+    c2 = TextChunker(CFG).split(bl)[1]
+    TextChunker(CFG).build_ids("docA", c1)
+    TextChunker(CFG).build_ids("docB", c2)
+    assert c1[0].id != c2[0].id

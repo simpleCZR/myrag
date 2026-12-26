@@ -1,0 +1,41 @@
+# =============================================================
+# single_laptop.yaml —— 天选 6 Pro 单机资源档（主形态）
+# =============================================================
+profile: single_laptop
+
+database:
+  url: "postgresql+asyncpg://rag_app:rag_app_dev_only@localhost:5432/ragdb"
+  migration_url: "postgresql+asyncpg://rag:rag@localhost:5432/ragdb"
+  pool_size: 5
+  max_overflow: 5
+
+redis:
+  url: "redis://localhost:6379/0"
+
+storage:
+  backend: local
+  local_root: /data/objects      # WSL2 ext4 内，严禁 /mnt/c/*
+
+chroma:
+  mode: embedded
+  persist_dir: /data/chroma
+
+queue:
+  backend: local
+
+gpu:
+  enabled: true                  # 无 GPU 直通环境改 false，自动落 CPU 慢速档
+  semaphore_limit: 1             # §3.4.7 全局串行
+  unload_idle_minutes: 30
+  enable_local_vlm: false        # 8~16GB 卡默认不留本地 VLM；离线必需才开
+
+runtime:
+  api_workers: 1
+  worker_replicas: 1
+  qps_target: 20
+
+degrade:
+  enable_vision: true            # 依赖 models.yaml 的视觉底座已配，缺配仍自动降级
+  enable_tables: true
+  enable_query_rewrite: true
+  enable_gpu: true

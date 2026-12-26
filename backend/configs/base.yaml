@@ -1,0 +1,66 @@
+# =============================================================
+# base.yaml —— 公共默认值（覆盖链：env > {profile}.yaml > base.yaml > 代码默认）
+# 所有能力域默认关闭，未配即降级（红线 18）；各资源档按需打开
+# =============================================================
+profile: single_laptop
+
+# --- 认证 ---
+jwt_expire_minutes: 120
+
+# --- 数据保留（附录A） ---
+trace_retention_days: 30       # trace 保留期，prune.sh/reconcile 清理
+recycle_days: 7                # 软删文档回收站保留期
+
+# --- 数据库（步骤2使用） ---
+database:
+  pool_size: 5
+  max_overflow: 5
+
+# --- Redis ---
+redis:
+  semantic_cache_enabled: true   # Text2SQL 禁用语义缓存（固定规则，不做成开关）
+
+# --- 对象存储 ---
+storage:
+  backend: local                 # local / minio / s3
+  local_root: /data/objects
+
+# --- 向量库 ---
+chroma:
+  mode: embedded                 # embedded(单机) / server(集群)
+  persist_dir: /data/chroma
+
+# --- 队列 ---
+queue:
+  backend: local                 # local(单机进程内) / redis
+
+# --- GPU（§3.4.7） ---
+gpu:
+  enabled: false
+  semaphore_limit: 1             # 单机=1 串行；集群档改 = GPU 卡数
+  unload_idle_minutes: 30        # 懒加载模型空闲卸载
+  enable_local_vlm: false        # 本地 VLM 与常驻 embedding 互斥（红线 22）
+
+# --- 运行资源档（红线 21：部署差异只在这里） ---
+runtime:
+  api_workers: 1                 # 单机档 Uvicorn 1~2 worker，不用 Gunicorn 多进程
+  worker_replicas: 1
+  qps_target: 20
+
+# --- 降级开关（粒度收敛：3 能力域 + 1 硬件，§3.4.5 修订版） ---
+# rerank 无开关：models.yaml 未配 reranker 即自动用 RRF 序
+degrade:
+  enable_vision: false           # 图一条线总开关：视觉向量+caption+多模态回答
+  enable_tables: false           # 表一条线总开关：表格双写+schema_registry+Text2SQL
+  enable_query_rewrite: false    # 改写一条线总开关：condense+sub_query（≤4 固定）
+  enable_gpu: false              # 硬件能力：无直通→本地模型落 CPU 慢速档
+
+retrieval:
+  vector_top_k: 20
+  fts_top_k: 20
+  rrf_k: 60
+  rerank_pool: 30
+  final_top_k: 8
+  enable_rerank: true
+  fts_lang_config: simple      # 方案 A 改为 chinese_zh，且需与 DDL 一致
+  fts_segmenter: jieba

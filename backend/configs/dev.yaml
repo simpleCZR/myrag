@@ -1,0 +1,39 @@
+# =============================================================
+# dev.yaml —— 集群档（演进形态）：代码零改动，仅换此档（红线 21）
+# =============================================================
+profile: dev
+
+database:
+  url: "postgresql+asyncpg://rag:rag@pg-host:5432/ragdb"
+  pool_size: 20
+  max_overflow: 20
+
+redis:
+  url: "redis://redis-host:6379/0"
+
+storage:
+  backend: minio
+  minio_endpoint: "minio-host:9000"
+
+chroma:
+  mode: server
+  server_url: "http://chroma-host:8000"
+
+queue:
+  backend: redis
+
+gpu:
+  enabled: false                 # 集群档 GPU 走节点池/推理服务，业务进程不持模型
+  semaphore_limit: 0
+  enable_local_vlm: false
+
+runtime:
+  api_workers: 4
+  worker_replicas: 3
+  qps_target: 200
+
+degrade:
+  enable_vision: true
+  enable_tables: true
+  enable_query_rewrite: true
+  enable_gpu: false

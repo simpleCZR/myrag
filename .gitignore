@@ -1,0 +1,41 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+.conda/
+
+# 本地配置与密钥
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+
+# 数据、模型、日志、缓存
+data/
+models/
+*.log
+logs/
+*.sqlite3
+*.db
+.cache/
+.ipynb_checkpoints/
+
+# 工具与系统
+.vscode/
+.idea/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+Thumbs.db
+desktop.ini
+.DS_Store
