@@ -62,5 +62,5 @@ retrieval:
   rerank_pool: 30
   final_top_k: 8
   enable_rerank: true
-  fts_lang_config: simple      # 方案 A 改为 chinese_zh，且需与 DDL 一致
+  fts_lang_config: simple      # 方案 B 固定 simple，与 chunks.tsv 的 DDL 一致
   fts_segmenter: jieba

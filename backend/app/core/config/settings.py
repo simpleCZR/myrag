@@ -9,6 +9,18 @@ from pydantic import BaseModel, Field
 from .yaml_loader import load_profile
 
 
+INSECURE_JWT_SECRETS = {"", "change-me"}
+
+def _check_jwt_secret(secret: str, profile: str) -> None:
+    """JWT_SECRET 只来自环境变量。空或占位值一律拒绝启动（fail closed，dev.yaml 也是共享集群）。"""
+    if secret.strip() not in INSECURE_JWT_SECRETS:
+        return
+    raise RuntimeError(
+        f"JWT_SECRET is empty or still 'change-me' (profile={profile}); generate one with "
+        'python -c "import secrets; print(secrets.token_urlsafe(32))"'
+    )
+
+
 class DegradeMatrix(BaseModel):
     """第一层降级开关（5-1，红线 18：未配即降级）。粒度收敛为能力域：
     vision（图一条线）/ tables（表一条线）/ query_rewrite（改写一条线）。
@@ -99,6 +111,6 @@ def get_settings() -> Settings:
     data = load_profile()
     data["profile"] = data.get("profile", os.environ.get("CONFIG_PROFILE", "single_laptop"))
     s = Settings(**{k: v for k, v in data.items() if k != "models"})
-    # env 直填敏感项（不落 yaml）
     s.jwt_secret = os.environ.get("JWT_SECRET", s.jwt_secret)
+    _check_jwt_secret(s.jwt_secret, s.profile)
     return s

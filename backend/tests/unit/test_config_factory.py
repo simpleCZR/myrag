@@ -5,6 +5,17 @@ from app.core.config.settings import get_settings
 from app.core.config.yaml_loader import load_profile
 from app.core.models import factory
 from pathlib import Path
+from app.core.config.settings import _check_jwt_secret
+
+@pytest.mark.parametrize("secret", ["", "   ", "change-me"])
+@pytest.mark.parametrize("profile", ["single_laptop", "dev"])
+def test_jwt_insecure_secret_rejected(secret, profile):
+    with pytest.raises(RuntimeError, match="JWT_SECRET"):
+        _check_jwt_secret(secret, profile)
+
+
+def test_jwt_real_secret_passes():
+    _check_jwt_secret("hM8q2VtP7zXw4nR6cY1uJ0eA5oS3bK9dL2fGx", "single_laptop")
 
 
 def test_env_overrides_yaml(monkeypatch):
