@@ -57,7 +57,7 @@ class ChromaConfig(BaseModel):
 
 class QueueConfig(BaseModel):
     backend: Literal["local", "redis"] = "local"
-
+    maxsize: int = Field(1000, ge=1)       # 有界：队列堆积到上限时拒绝新上传，而不是吃光内存
 
 class GPUConfig(BaseModel):
     """§3.4.7：单机信号量=1；集群档改 = 卡数"""

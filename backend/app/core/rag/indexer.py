@@ -26,7 +26,7 @@ from app.core.rag.embedders.vector_backend import VectorSyncBackend
 from app.core.rag.embedders.writes import build_chunk_writes
 from app.core.rag.pg_sync_backend import PgChunkSyncBackend
 from app.core.rag.vectorstore.base import VectorStore
-
+from app.core.rag.loaders.base import Loader
 
 class IndexingError(Exception):
     """入库前置条件不满足，文档落 failed。"""
