@@ -88,9 +88,6 @@ def test_ids_deterministic_and_content_sensitive():
     assert a[2] == c[2]                 # 父块 0 的首个子块也不受影响
     assert a != c
 
-
-
-
 def test_ids_depend_on_doc_id():
     bl = blocks("内容。" * 20)
     c1 = TextChunker(CFG).split(bl)[1]
@@ -98,3 +95,8 @@ def test_ids_depend_on_doc_id():
     TextChunker(CFG).build_ids("docA", c1)
     TextChunker(CFG).build_ids("docB", c2)
     assert c1[0].id != c2[0].id
+
+def test_child_seq_is_unique_across_whole_document():
+    parents, children = TextChunker(CFG).split(blocks("第一句。第二句。第三句。第四句。" * 30))
+    assert len({c.parent_seq for c in children}) >= 2        # 确实跨了多个父块
+    assert [c.seq for c in children] == list(range(len(children)))   # uq_chunks_doc_kind_seq 的前提

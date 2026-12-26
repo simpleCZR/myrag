@@ -22,6 +22,8 @@ def _req(meta: dict, key: str, w: ChunkWrite):
         raise ValueError(f"chunk {w.id} 的 metadata 缺 {key}，不能写 PG")
     return val
 
+def _u(value) -> uuid.UUID:
+    return uuid.UUID(str(value))
 
 def fill_row(row: Chunk, w: ChunkWrite) -> Chunk:
     """把一次写入落到 Chunk 行上。纯函数，不碰数据库。"""
@@ -73,3 +75,27 @@ class PgChunkSyncBackend:
                 f"chunks 写入被数据库拒绝，事务已回滚。如果是同位置换了内容，"
                 f"重写前必须先把旧子块 id 放进 deletes 先删旧行。原因: {e.orig}") from e
 
+    async def child_ids(self, doc_id: str) -> list[str]:
+        """该文档现有子块的 id。重写前取出来交给 deletes，避免新旧行争 (doc_id, kind, seq)。"""
+        async with session_scope(self.tenant_id) as session:
+            rows = await session.scalars(
+                select(Chunk.id).where(Chunk.doc_id == _u(doc_id), Chunk.kind == "child")
+                .order_by(Chunk.seq))
+            return [str(i) for i in rows]
+
+    async def replace_parents(self, doc_id: str, parents: Sequence) -> int:
+        """整篇替换父块行。父块只落 PG，不进 FTS 和向量库；content_seg 由 Chunk 监听器派生。"""
+        for c in parents:
+            if c.id is None:
+                raise ValueError("父块缺 id：必须先 TextChunker.build_ids")
+        async with session_scope(self.tenant_id) as session:
+            await session.execute(
+                delete(Chunk).where(Chunk.doc_id == _u(doc_id), Chunk.kind == "parent"))
+            for c in parents:
+                session.add(Chunk(
+                    id=_u(c.id), doc_id=_u(doc_id), chunk_type=ChunkType.text, kind="parent",
+                    seq=c.seq, content=c.content, token_count=len(c.content),
+                    page_no=c.page_no[0], page_end=c.page_no[1],
+                    text_offset=c.text_offset[0], text_length=c.text_offset[1] - c.text_offset[0],
+                    metadata_={}))
+            return len(parents)

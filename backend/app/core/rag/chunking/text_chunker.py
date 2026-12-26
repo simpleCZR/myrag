@@ -105,6 +105,8 @@ class TextChunker:
                 _flush_parent(p_s, p_e)
                 p_s, p_e = bs, be
         _flush_parent(p_s, p_e)
+        for i, c in enumerate(children):                 # 子块 seq 在整个文档内唯一（uq_chunks_doc_kind_seq）
+            c.seq = i
         return parents, children
 
     def _children(self, full: str, spans, pc: Chunk) -> list[Chunk]:
