@@ -11,6 +11,7 @@ from app.api.routes.kb import router as kb_router
 from app.lifespan import lifespan
 from app.api.routes.documents import router as documents_router
 from app.api.middleware.logging import RequestLoggingMiddleware
+from app.api.routes.chat import router as chat_router       # 和其他 router 的 import 放一起
 
 def create_app() -> FastAPI:
     app = FastAPI(title="rag-backend", lifespan=lifespan)
@@ -20,6 +21,7 @@ def create_app() -> FastAPI:
     app.include_router(auth_router)
     app.include_router(kb_router)
     app.include_router(documents_router)
+    app.include_router(chat_router)       # 放在 include_router(documents_router) 后面
 
     @app.get("/health", response_model=ApiResponse)
     async def health() -> ApiResponse:
