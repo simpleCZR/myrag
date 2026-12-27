@@ -4,6 +4,7 @@
 > ② §3.2 接口表写实：补文档 GET 列表、GET 详情的字段与过滤；文档/知识库 DELETE 落表；40901 标注两种含义；
 > ③ §2.3.1 目录树按现有代码重画（main/lifespan/services/queue/storage/models 已建）；M03/M04/M08/M09/M14 状态更新；
 > ④ §3.3 补回收站表；§2.4 补删除流。
+> ⑤ §3.3 表名与列按 models.py 修正：回收站表名 recycle、schema_registry 登记的是业务库表，补 traces、audit_logs。
 > 以下为 v4.3 的原说明：相对 v4.2（v4.3，与实现到 4-3 的代码对齐，改动处标 ★v4.3）：
 > ① 错误码表补 `50000`，并按实现收紧 `40301`、`40901`、`42901`、`50301` 的含义；
 > ② §3.2 知识库接口写实：建库仅 admin，列表与详情任何已登录角色，建库固化向量模型版本，重名报 `40001`；
@@ -22,7 +23,6 @@
 > ② 明确主部署形态为「单机 Docker（华硕天选 6 Pro 档）」，补充 GPU 资源管理与 WSL2 约束，高可用承诺改写为可恢复性承诺，集群化平移零代码改动；
 > ③ 补齐环境变量链、备份顺序、trace 保留期、子项级重放、debug 检索等完整性缺口。
 > 特性编号体系沿用（1-1…10-2），全文可反查，详见附录 B。
-> ⑤ §3.3 表名与列按 models.py 修正：回收站表名 recycle、schema_registry 登记的是业务库表，补 traces、audit_logs。
 
 ---
 
@@ -386,7 +386,6 @@ schema_registry(id INT, tenant_id, table_name, dsn_alias,   -- 指向 settings.d
                 row_count_approx BIGINT, enabled BOOL)
                 -- UNIQUE(tenant_id, table_name, dsn_alias)
 -- 文档内抽取表格的登记（带 doc_id、table_desc）和 table_rows 尚未建，表格线实现时再定 ★v4.4
-table_rows(id, schema_id, row_index INT, row_data JSONB)
 
 -- 回收站（唯一删除通道）★v4.4：删除一律走服务层，先把原行快照写进本表，再删原行；原表没有"软删状态"
 recycle(id BIGINT, tenant_id, source_table,    -- documents / knowledge_bases / ...
@@ -428,6 +427,7 @@ tool_calls(id, tenant_id, turn_id FK→turns ON DELETE CASCADE, seq, tool_name,
 agent_tasks(id, tenant_id, session_id FK→sessions ON DELETE CASCADE, goal, plan JSONB,
            status(planning/running/waiting_user/done/failed/cancelled),
            step_cursor, context JSONB, result JSONB, error_msg, created_at, updated_at)
+
 traces(id uuid, tenant_id, turn_id FK→turns ON DELETE SET NULL,   -- 删 turn 保留 trace
        trace_id varchar(64),        -- 贯穿一次请求
        span_name varchar(128),      -- rewrite / retrieve / rerank ...
@@ -525,7 +525,7 @@ uploading → parsing → indexing → indexed
 
 删除（★v4.4 已实现）：不软删，`documents.status` 里没有 deleted 状态。
   api（admin/member）→ 处理中（uploading/parsing/indexing）拒绝，40901 带 status
-  → 改为“整行快照入 recycle（保留 7 天）→ 清派生数据：向量、分块、原件
+  → 整行快照入 recycle（保留 7 天）→ 清派生数据：向量、分块、原件
   （先派生后源；某一步失败继续往下清，记入返回值的 failures，不阻塞）
   → 硬删本行（chunks 靠外键级联随行删除）
   回收站到期快照由 reconcile 定期清除；prune.sh 为集群档的补充手段。
@@ -590,7 +590,7 @@ uploading → parsing → indexing → indexed
 | ★模型工厂（v4.1） | §2.5 | M01 models.yaml + core/models/factory.py ★v4.2 |
 | ★删除与回收站（v4.4） | §3.5/§3.4.4/§3.3 | M08 services/recycle、documents、kb + queue/reconcile_loop ★v4.4 |
 
-## C. 关键设计决策与红线（24 条）
+## C. 关键设计决策与红线（25 条）
 1. ColQwen/ColPali 多向量已砍；视觉召回用「全局单向量+caption+rerank」兜，未来换 Milvus。
 2. Text2SQL 必过三道护栏（只读/白名单按 tenant 隔离/强制 LIMIT+超时），schema linking 先行、结果带单位。
 3. 图片三处分离（对象存储/PG/Chroma），禁止原图塞 PG 或 Chroma，依赖 ObjectStorage 抽象。
