@@ -46,8 +46,9 @@ class FakeCollection:
             self.items.pop(i, None)
 
     def query(self, query_embeddings, n_results, where=None):
-        assert where is not None
-        allowed = set(where["$and"][0]["kb_id"]["$in"])
+        assert where is not None, "禁止无租户过滤的检索"
+        assert "$and" not in where or len(where["$and"]) >= 2, "Chroma 要求 $and 至少两个子表达式"
+        allowed = set(where["kb_id"]["$in"])
         out = {"ids": [], "metadatas": [], "distances": []}
         for q in query_embeddings:
             cands = sorted(((i, v, m) for i, (v, m) in self.items.items() if m["kb_id"] in allowed),

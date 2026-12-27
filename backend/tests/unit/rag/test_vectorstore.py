@@ -35,8 +35,9 @@ class FakeCollection:
 
     def query(self, query_embeddings, n_results, where=None):
         assert where is not None, "禁止无租户过滤的检索"
+        assert "$and" not in where or len(where["$and"]) >= 2, "Chroma 要求 $and 至少两个子表达式"
         self.wheres.append(where)
-        allowed = set(where["$and"][0]["kb_id"]["$in"])
+        allowed = set(where["kb_id"]["$in"])
         cands = [(i, v, m) for i, (v, m) in self.items.items() if m["kb_id"] in allowed]
         out = {"ids": [], "metadatas": [], "distances": []}
         for q in query_embeddings:
@@ -70,7 +71,8 @@ def test_collection_name_binds_model_ver():
 
 
 def test_kb_filter_dedupes_and_rejects_empty():
-    assert kb_filter(["kb1", "kb2", "kb1"]) == {"$and": [{"kb_id": {"$in": ["kb1", "kb2"]}}]}
+    assert kb_filter(["kb1", "kb2", "kb1"]) == {"kb_id": {"$in": ["kb1", "kb2"]}}
+
     with pytest.raises(ValueError, match="禁止"):
         kb_filter([])
 
@@ -84,7 +86,7 @@ async def test_upsert_then_search_round_trip(store):
     hits = await s.search([1.0, 0.0], 5, ["kb1"])
     assert [h.id for h in hits] == ["a", "b"]
     assert all(h.score > 0 for h in hits) and hits[0].score >= hits[1].score
-    assert col.wheres == [{"$and": [{"kb_id": {"$in": ["kb1"]}}]}]
+    assert col.wheres == [{"kb_id": {"$in": ["kb1"]}}]
     h = hits[0]
     assert h.metadata["text_offset"] == (0, 10) and h.metadata["parent_seq"] is None   # 解码还原
     assert h.content == "text a" and h.doc_id == "d1"

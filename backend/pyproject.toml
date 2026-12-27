@@ -15,6 +15,7 @@ dependencies = [
     "python-multipart>=0.0.9",
     "PyJWT>=2.8",
     "bcrypt>=4.0",
+    "chromadb>=1.5,<2",   # embedded 向量库；single_laptop.yaml 主形态的实际依赖
     "PyYAML>=6.0",
     # --- 步骤2起使用（想先瘦身可暂时注释） ---
     "asyncpg>=0.29",

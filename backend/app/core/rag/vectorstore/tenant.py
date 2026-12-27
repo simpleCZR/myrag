@@ -22,8 +22,11 @@ def collection_name(model_ver: str, kind: str = "text") -> str:
 
 
 def kb_filter(kb_ids: Sequence[str]) -> dict:
-    """Chroma where 过滤：kb_id ∈ 给定集合（去重保序）。空集合视为配置错误。"""
+    """Chroma where 过滤：kb_id ∈ 给定集合（去重保序）。空集合视为配置错误。
+
+    只有一个条件，不包 $and：Chroma 要求 $and / $or 下至少两个子表达式。
+    """
     ids = list(dict.fromkeys(k for k in kb_ids if k))
     if not ids:
         raise ValueError("禁止无 kb 过滤的全量检索")
-    return {"$and": [{"kb_id": {"$in": ids}}]}
+    return {"kb_id": {"$in": ids}}
