@@ -58,7 +58,7 @@ def build(config):
         class FakeReranker:
             """Reranker 接口的 fake：按词重叠打分，分数 ∈ [0,1]。"""
 
-            def rerank(self, query: str, docs: list[str]) -> list[tuple[int, float]]:
+            async def rerank(self, query: str, docs: list[str]) -> list[tuple[int, float]]:
                 q = set(query.split())
                 return sorted(((i, len(q & set(d.split())) / max(1, len(q))) for i, d in enumerate(docs)),
                             key=lambda x: -x[1])

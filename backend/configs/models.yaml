@@ -54,11 +54,13 @@ text_embedding:
 #   model_ver: siglip-v1
 #   device: gpu
 
-# reranker:                      # 未配即 RRF 序
-#   provider: local              # local(bge-reranker) / api(jina)
-#   model: bge-reranker-v2-m3
-#   device: gpu
-#   lazy_load: true
+reranker:                        # 未配即 RRF 序
+  provider: local
+  kind: reranker
+  model: E:\AI\models\bge-reranker-v2-m3
+  device: gpu
+  batch_size: 32
+  max_length: 512
 
 # ocr:
 #   provider: paddleocr
