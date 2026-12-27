@@ -26,9 +26,10 @@ parser:
 
 # --- 真实底座切换示例（注释保留，按需解开并替换上方 fake 配置） ---
 # llm:
-#   provider: dashscope          # dashscope / deepseek / openai / ollama(本地)
-#   model: qwen-max
-#   api_key_env: DASHSCOPE_API_KEY
+#   provider: bigmodel           # dashscope / deepseek / openai / bigmodel / ollama
+#   model: glm-4-flash           # qwen-max / deepseek-chat / gpt-4o-mini / qwen2.5:7b
+#   api_key_env: ZHIPU_API_KEY   # ollama 不写这行
+
 # fallback_chain:                # 顺序兜底（§3.4.5，5-8）
 #   - { provider: deepseek, model: deepseek-chat, api_key_env: DEEPSEEK_API_KEY }
 #   - { provider: openai, model: gpt-4o-mini, api_key_env: OPENAI_API_KEY }
