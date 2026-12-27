@@ -1,6 +1,7 @@
 """M08 队列与 worker（M14）：有界背压、先进先出、关闭语义、工厂选择、worker 顺序消费与容错。"""
+from types import SimpleNamespace
 import pytest
-
+from app.core.queue.redis import RedisQueue
 from app.core.queue import IndexJob, LocalQueue, QueueClosed, QueueFull, get_queue, reset_queue
 from app.core.queue.worker import IndexWorker
 
@@ -38,14 +39,23 @@ async def test_close_rejects_new_jobs_but_drains_pending():
         await q.get()
 
 
-def test_factory_picks_backend_and_redis_is_deferred():
+def test_factory_picks_backend():
     reset_queue()
     assert isinstance(get_queue("local"), LocalQueue)
-    with pytest.raises(NotImplementedError):
-        get_queue("redis")
+    assert isinstance(get_queue("redis"), RedisQueue)   # 只构造不连接；真实读写见 tests/integration
     with pytest.raises(ValueError):
         get_queue("kafka")
     reset_queue()
+
+
+async def test_startup_reconcile_skipped_for_non_local_backend(monkeypatch):
+    """多副本各扫一遍会把别的副本正在处理的文档再排一遍，所以非 local 后端不在启动时对账。"""
+    import app.lifespan as lifespan
+    enqueued: list[IndexJob] = []
+    monkeypatch.setattr(lifespan, "get_settings",
+                        lambda: SimpleNamespace(queue=SimpleNamespace(backend="redis")))
+    await lifespan._startup_reconcile(SimpleNamespace(enqueue=enqueued.append))
+    assert enqueued == []
 
 
 class FakeIndex:

@@ -10,6 +10,7 @@ import app.core.queue.redis as rq
 from app.core.config.settings import get_settings
 from app.core.queue.base import QueueClosed, QueueFull
 from app.core.queue.redis import RedisQueue
+from redis import Redis
 
 URL = get_settings().redis.url
 KEY = "rag:test:queue"
@@ -17,7 +18,7 @@ KEY = "rag:test:queue"
 
 def _redis_up() -> bool:
     try:
-        return bool(aioredis.Redis.from_url(URL, socket_connect_timeout=1).ping())
+        return bool(Redis.from_url(URL, socket_connect_timeout=1).ping())
     except RedisError:
         return False
 
