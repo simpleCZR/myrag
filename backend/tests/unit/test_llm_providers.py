@@ -110,3 +110,18 @@ def test_factory_builds_real_llm_from_yaml(monkeypatch, tmp_path):
     factory.reset_for_test()                     # 上一步已把“缺 key”记入缺失名单，清掉重装
     assert isinstance(factory.get_llm(), OpenAICompatibleLLM)
 
+async def test_usage_chunk_captured_only_when_requested():
+    usage = {"prompt_tokens": 12, "completion_tokens": 5, "total_tokens": 17}
+    bodies = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, content=_sse({"choices": [{"delta": {"content": "好"}}]}, {"usage": usage}))
+
+    llm = OpenAICompatibleLLM("https://api.example.test/v1", "m", api_key="sk",
+                              transport=httpx.MockTransport(handler))
+    assert await _collect(llm, []) == ["好"]                 # 带用量的那一片不出字
+    assert bodies[0].get("stream_options") is None and llm.last_usage is None
+    assert await _collect(llm, [], with_usage=True) == ["好"]
+    assert bodies[1]["stream_options"] == {"include_usage": True}
+    assert llm.last_usage == {"prompt_tokens": 12, "completion_tokens": 5}
