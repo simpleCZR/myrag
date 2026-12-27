@@ -38,8 +38,11 @@ async def _make_doc() -> uuid.UUID:
 
 
 async def _drop_doc(doc: uuid.UUID) -> None:
+    """删这条文档所在的知识库：文档和 chunks 随外键级联删。只删文档会把知识库留下。"""
     async with session_scope(T) as s:
-        await s.execute(text("delete from documents where id = :d"), {"d": doc})
+        await s.execute(text(
+            "delete from knowledge_bases where id = (select kb_id from documents where id = :d)"),
+            {"d": doc})
 
 
 def _write(doc: uuid.UUID, seq: int, content: str) -> ChunkWrite:
