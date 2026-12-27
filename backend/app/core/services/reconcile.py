@@ -39,12 +39,13 @@ class ReconcileReport:
     dry_run: bool = False
 
 
-async def scan_replayable(*, older_than: timedelta | None = None) -> list[IndexJob]:
-    """跨租户只读扫描。older_than：只取 updated_at 早于 now - older_than 的。"""
+async def scan_replayable(*, older_than: timedelta | None = None,
+                          states: tuple = REPLAYABLE) -> list[IndexJob]:
+    """跨租户只读扫描。older_than：只取 updated_at 早于 now - older_than 的。states 默认是全部可重放状态。"""
     url = get_settings().database.migration_url
     if not url:
         raise RuntimeError("启动对账需要 database.migration_url：跨租户扫描要用不受 RLS 约束的角色")
-    stmt = select(Document.id, Document.tenant_id).where(Document.status.in_(REPLAYABLE))
+    stmt = select(Document.id, Document.tenant_id).where(Document.status.in_(states))
     if older_than is not None:
         stmt = stmt.where(Document.updated_at < func.now() - older_than)
     engine = create_async_engine(url)
@@ -57,9 +58,9 @@ async def scan_replayable(*, older_than: timedelta | None = None) -> list[IndexJ
 
 
 async def requeue_stuck(*, enqueue: EnqueueFn, older_than: timedelta | None = None,
-                       dry_run: bool = False) -> ReconcileReport:
+                       dry_run: bool = False, states: tuple = REPLAYABLE) -> ReconcileReport:
     """把卡住的文档重新入队。队列满时停下并报告剩余数量，下一次对账再补。"""
-    jobs = await scan_replayable(older_than=older_than)
+    jobs = await scan_replayable(older_than=older_than, states=states)
     report = ReconcileReport(found=jobs, dry_run=dry_run)
     if dry_run:
         return report

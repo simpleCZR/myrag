@@ -1,4 +1,5 @@
 """启动对账（需要 PG 运行）：跨租户扫描中间状态的文档并重新入队。"""
+from types import SimpleNamespace
 import asyncio
 import uuid
 from datetime import timedelta
@@ -134,3 +135,44 @@ def test_older_than_skips_recently_touched_docs(seeded) -> None:
 def test_queue_full_stops_and_reports_deferred(seeded) -> None:
     report = asyncio.run(requeue_stuck(enqueue=Recorder(capacity=2)))
     assert report.enqueued == 2 and report.deferred == EXPECTED - 2
+
+async def test_periodic_requeue_takes_only_stale_in_progress_docs() -> None:
+    """定时对账：收“停在中间状态且超窗”的；窗口内的新文档和 partial 都不动。"""
+    from datetime import timedelta
+
+    from app.core.queue.reconcile_loop import run_once
+
+    kb = uuid.uuid4()
+    stale, fresh, partial = (uuid.uuid4() for _ in range(3))
+
+    async def seed() -> None:
+        engine = create_async_engine(_url())
+        try:
+            async with engine.begin() as conn:
+                await conn.execute(text(
+                    "insert into knowledge_bases(id, tenant_id, name, description, embed_model_ver)"
+                    " values (:kb, 'rc-t3', 'kb', '', 'm1')"), {"kb": kb})
+                for doc, status, hours in ((stale, "indexing", 2), (fresh, "parsing", 0.1),
+                                           (partial, "partial", 2)):
+                    await conn.execute(text(
+                        "insert into documents(id, tenant_id, kb_id, filename, storage_key, mime_type,"
+                        " size_bytes, content_hash, status, error_msg, updated_at)"
+                        " values (:id, 'rc-t3', :kb, 'a.txt', 'k', 'text/plain', 1, :h,"
+                        " cast(:s as doc_status), '', now() - :hours * interval '1 hour')"),
+                        {"id": doc, "kb": kb, "h": uuid.uuid4().hex, "s": status, "hours": hours})
+        finally:
+            await engine.dispose()
+
+    async def cleanup() -> None:
+        await _run("delete from documents where tenant_id = 'rc-t3'", {})
+        await _run("delete from knowledge_bases where tenant_id = 'rc-t3'", {})
+
+    try:
+        await cleanup()
+        await seed()
+        rec = Recorder()
+        report = await run_once(SimpleNamespace(enqueue=rec), older_than=timedelta(minutes=30))
+        assert [j.doc_id for j in rec.jobs] == [str(stale)]   # 只收 2 小时前停在 indexing 的那条
+        assert report is not None and report.enqueued == 1
+    finally:
+        await cleanup()

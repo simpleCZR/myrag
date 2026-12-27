@@ -32,8 +32,11 @@ chroma:
 
 # --- 队列 ---
 queue:
-  backend: local                 # local(单机进程内) / redis(独立 worker 或多副本)。redis 后端依赖定时对账
-  # maxsize: 1000               # 队列上限；满后上传返回 42901。默认取代码里的 1000
+  backend: local                 # local(单机进程内) / redis(独立 worker 或多副本)
+  # maxsize: 1000                # 队列上限；满后上传返回 42901
+  # reconcile_interval_seconds: 300   # 定时对账多久跑一次
+  # reconcile_stuck_minutes: 30       # 停在中间状态多久没更新算卡住
+  # reconcile_lock_ttl_seconds: 60    # redis 后端下对账锁的持有上限
 
 # --- GPU（§3.4.7） ---
 gpu:

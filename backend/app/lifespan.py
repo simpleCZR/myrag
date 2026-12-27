@@ -19,11 +19,22 @@ from app.core.rag.embedders.service import TextEmbeddingService
 from app.core.rag.indexer import DocumentIndexer
 from app.core.services.reconcile import requeue_stuck
 from app.storage import get_object_store
+from datetime import timedelta
+from app.core.queue.reconcile_loop import reconcile_loop
+from app.core.queue.redis import RedisLock
 
 logger = logging.getLogger(__name__)
 
 SHUTDOWN_TIMEOUT = 30          # 关闭时等 worker 处理完已入队任务的秒数
 
+
+def _reconcile_lock(settings) -> RedisLock | None:
+    """redis 后端多副本，用锁保证同一时刻只有一个副本对账；local 是单进程，不需要。"""
+    if settings.queue.backend != "redis":
+        return None
+    from redis import asyncio as aioredis
+    client = aioredis.from_url(settings.redis.url)
+    return RedisLock(client, "rag:lock:reconcile", settings.queue.reconcile_lock_ttl_seconds * 1000)
 
 def build_indexer() -> DocumentIndexer:
     embedder = TextEmbeddingService.from_components()
@@ -60,14 +71,24 @@ async def lifespan(app):
     queue = get_queue()
     logger.info("capabilities: %s", factory.capability_report())
     worker_task = None
+    reconcile_task = None
     try:
         await _startup_reconcile(queue)
         indexer = build_indexer()
         # worker 要的是可调用对象 (doc_id, tenant_id)；indexer.index 这个绑定方法正好是这个形状
         worker_task = asyncio.create_task(IndexWorker(queue, indexer.index).run())
+        settings = get_settings()
+        reconcile_task = asyncio.create_task(reconcile_loop(
+            queue,
+            interval=settings.queue.reconcile_interval_seconds,
+            older_than=timedelta(minutes=settings.queue.reconcile_stuck_minutes),
+            lock=_reconcile_lock(settings)))
         yield
 
     finally:
+        if reconcile_task is not None:
+            reconcile_task.cancel()       # 先停对账，再去关队列：关了的队列不能再入队
+
         await queue.close()              # 不再接新任务；已入队的仍要处理完
         if worker_task is not None:
             try:

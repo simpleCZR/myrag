@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import uuid
 
 from redis import asyncio as aioredis
 from redis.exceptions import ConnectionError as RedisConnectionError
@@ -84,3 +85,37 @@ def _decode(raw: bytes | str) -> IndexJob | None:
     except (ValueError, KeyError, TypeError) as e:
         logger.error("dropped malformed queue item: %r (%s)", raw, e)
         return None
+
+# 对账锁：SET NX PX，只有 key 不存在时才设得进去
+_LOCK_ON = """
+if redis.call('SET', KEYS[1], ARGV[1], 'NX', 'PX', ARGV[2]) then
+  return 1
+end
+return 0
+"""
+# 只删自己上的锁，避免误删别人刚拿到的那把
+_LOCK_OFF = """
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('DEL', KEYS[1])
+end
+return 0
+"""
+
+
+class RedisLock:
+    """一次性令牌锁。持有者进程崩了，key 过了 ttl 自动失效，别的副本接着能拿到。"""
+
+    def __init__(self, client, key: str, ttl_ms: int) -> None:
+        self._client = client
+        self._key = key
+        self._ttl_ms = ttl_ms
+        self._token: str | None = None
+
+    async def acquire(self) -> bool:
+        self._token = uuid.uuid4().hex
+        return bool(await self._client.eval(_LOCK_ON, 1, self._key, self._token, self._ttl_ms))
+
+    async def release(self) -> None:
+        if self._token is not None:
+            await self._client.eval(_LOCK_OFF, 1, self._key, self._token)
+            self._token = None

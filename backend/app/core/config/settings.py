@@ -59,6 +59,12 @@ class QueueConfig(BaseModel):
     backend: Literal["local", "redis"] = "local"
     maxsize: int = Field(1000, ge=1)       # 有界：队列堆积到上限时拒绝新上传，而不是吃光内存
 
+    # 定时对账（§3.4.4）
+    reconcile_interval_seconds: int = Field(300, ge=10)    # 多久跑一次
+    reconcile_stuck_minutes: int = Field(30, ge=1)         # 停在中间状态多久没更新算卡住
+    reconcile_lock_ttl_seconds: int = Field(60, ge=5)      # redis 后端下对账锁的持有上限
+
+
 class GPUConfig(BaseModel):
     """§3.4.7：单机信号量=1；集群档改 = 卡数"""
     enabled: bool = False

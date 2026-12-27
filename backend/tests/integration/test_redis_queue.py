@@ -86,3 +86,31 @@ async def test_malformed_item_is_skipped(q):
         assert await q.get() == _job(3)               # 坏的丢掉，不堵住后面的
     finally:
         await client.aclose()
+
+async def test_lock_is_exclusive_and_release_is_owner_only():
+    client = aioredis.from_url(URL)
+    key = "rag:test:lock"
+    a, b = (rq.RedisLock(client, key, 60_000) for _ in range(2))
+    try:
+        assert await a.acquire() is True
+        assert await b.acquire() is False                 # 同一时刻只有一个持有者
+        await b.release()
+        assert await client.exists(key) == 1               # 不是自己的锁，释放不掉
+        await a.release()
+        assert await b.acquire() is True                  # 释放后别人能拿到
+    finally:
+        await client.delete(key)
+        await client.aclose()
+
+
+async def test_lock_expires_so_a_dead_holder_cannot_block_forever():
+    client = aioredis.from_url(URL)
+    key = "rag:test:lock"
+    a = rq.RedisLock(client, key, 200)                   # 200 毫秒后过期
+    try:
+        assert await a.acquire() is True
+        await asyncio.sleep(0.4)                         # 持有者“崩了”，没释放
+        assert await rq.RedisLock(client, key, 60_000).acquire() is True
+    finally:
+        await client.delete(key)
+        await client.aclose()
