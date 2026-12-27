@@ -32,7 +32,8 @@ chroma:
 
 # --- 队列 ---
 queue:
-  backend: local                 # local(单机进程内) / redis
+  backend: local                 # local(单机进程内) / redis(独立 worker 或多副本)。redis 后端依赖定时对账
+  # maxsize: 1000               # 队列上限；满后上传返回 42901。默认取代码里的 1000
 
 # --- GPU（§3.4.7） ---
 gpu:

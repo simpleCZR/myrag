@@ -5,7 +5,8 @@ from app.core.config.settings import get_settings
 from app.core.queue.base import IndexJob, QueueClosed, QueueFull, TaskQueue
 from app.core.queue.local import LocalQueue
 
-__all__ = ["IndexJob", "LocalQueue", "QueueClosed", "QueueFull", "TaskQueue", "get_queue", "reset_queue"]
+__all__ = ["IndexJob", "LocalQueue", "QueueClosed", "QueueFull", "RedisQueue",
+           "TaskQueue", "get_queue", "reset_queue"]
 
 _queue: TaskQueue | None = None
 
@@ -19,7 +20,9 @@ def get_queue(backend: str | None = None) -> TaskQueue:
     if kind == "local":
         made: TaskQueue = LocalQueue(get_settings().queue.maxsize)
     elif kind == "redis":
-        raise NotImplementedError("RedisQueue 随集群档接入；单机档用 local")
+        from app.core.queue.redis import RedisQueue     # 按需导入：没装 redis 也能用 local
+        settings = get_settings()
+        made = RedisQueue(settings.redis.url, settings.queue.maxsize)
     else:
         raise ValueError(f"unknown queue backend: {kind!r}")
     if backend is None:

@@ -1,0 +1,87 @@
+"""RedisQueue 集成测试：用真 Redis，没起就跳过。只用一个测试专用的 key，前后各清一次。"""
+
+import asyncio
+
+import pytest
+from redis import asyncio as aioredis
+from redis.exceptions import RedisError
+
+import app.core.queue.redis as rq
+from app.core.config.settings import get_settings
+from app.core.queue.base import QueueClosed, QueueFull
+from app.core.queue.redis import RedisQueue
+
+URL = get_settings().redis.url
+KEY = "rag:test:queue"
+
+
+def _redis_up() -> bool:
+    try:
+        return bool(aioredis.Redis.from_url(URL, socket_connect_timeout=1).ping())
+    except RedisError:
+        return False
+
+
+pytestmark = pytest.mark.skipif(not _redis_up(), reason="Redis 未运行")
+
+
+def _job(n: int):
+    return rq.IndexJob(tenant_id="t-redis", doc_id=f"00000000-0000-0000-0000-{n:012d}")
+
+
+@pytest.fixture
+async def q():
+    client = aioredis.from_url(URL)
+    await client.delete(KEY)
+    yield RedisQueue(URL, maxsize=3, key=KEY)
+    await client.delete(KEY)
+    await client.aclose()
+
+
+async def test_roundtrip_keeps_order_and_fields(q):
+    await q.enqueue(_job(1))
+    await q.enqueue(_job(2))
+    assert await q.size() == 2
+    assert [await q.get(), await q.get()] == [_job(1), _job(2)]
+
+
+async def test_two_instances_share_one_queue(q):
+    other = RedisQueue(URL, maxsize=3, key=KEY)        # 相当于另一个进程
+    await other.enqueue(_job(7))
+    assert await q.get() == _job(7)                   # 这一个是 4-4 要解决的核心场景
+
+
+async def test_full_rejects_and_keeps_size(q):
+    for n in range(3):
+        await q.enqueue(_job(n))
+    with pytest.raises(QueueFull):
+        await q.enqueue(_job(99))
+    assert await q.size() == 3
+
+
+async def test_get_waits_then_wakes_on_enqueue(q):
+    t = asyncio.create_task(q.get())
+    await asyncio.sleep(0.3)
+    assert not t.done()
+    await q.enqueue(_job(5))
+    assert await asyncio.wait_for(t, 5) == _job(5)
+
+
+async def test_close_rejects_new_and_drains_rest(q):
+    await q.enqueue(_job(1))
+    await q.close()
+    with pytest.raises(QueueClosed):
+        await q.enqueue(_job(2))
+    assert await q.get() == _job(1)                   # 关闭前入队的仍要处理完
+    with pytest.raises(QueueClosed):
+        await q.get()
+
+
+async def test_malformed_item_is_skipped(q):
+    client = aioredis.from_url(URL)
+    try:
+        await client.rpush(KEY, "not-json")
+        await q.enqueue(_job(3))
+        assert await q.get() == _job(3)               # 坏的丢掉，不堵住后面的
+    finally:
+        await client.aclose()
