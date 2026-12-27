@@ -1,18 +1,22 @@
 """应用入口。健康检查不需要认证，供容器 healthcheck 用；业务路由挂 /api/v1，从认证那一步起加。"""
+
 from __future__ import annotations
 
 from fastapi import FastAPI
 
 from app.api.errors import ApiResponse, install_error_handlers
 from app.api.middleware.tenant import TenantContextMiddleware
-from app.lifespan import lifespan
 from app.api.routes.auth import router as auth_router
+from app.api.routes.kb import router as kb_router
+from app.lifespan import lifespan
+
 
 def create_app() -> FastAPI:
     app = FastAPI(title="rag-backend", lifespan=lifespan)
     app.add_middleware(TenantContextMiddleware)
     install_error_handlers(app)
     app.include_router(auth_router)
+    app.include_router(kb_router)
 
     @app.get("/health", response_model=ApiResponse)
     async def health() -> ApiResponse:
