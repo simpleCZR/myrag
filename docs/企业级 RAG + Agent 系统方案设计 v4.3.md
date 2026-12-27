@@ -1,5 +1,12 @@
-# 企业级 RAG + Agent 系统方案设计 v4.2
-> 相对 v4.1（v4.2，与现有代码对齐）：
+# 企业级 RAG + Agent 系统方案设计 v4.3
+> 相对 v4.2（v4.3，与实现到 4-3 的代码对齐，改动处标 ★v4.3）：
+> ① 错误码表补 `50000`，并按实现收紧 `40301`、`40901`、`42901`、`50301` 的含义；
+> ② §3.2 知识库接口写实：建库仅 admin，列表与详情任何已登录角色，建库固化向量模型版本，重名报 `40001`；
+> ③ §3.2 上传接口写实：表单字段、检查顺序、白名单与上限来自配置、队列满整单撤销；
+> ④ §3.4.4 查重范围由 (tenant, hash) 收紧为 (knowledge_base, hash)：`documents.kb_id` 只指向一个库，跨库无法复用；
+> ⑤ §3.1、§3.3、§3.5 的文档状态名改为 `uploading`，去掉未实现的 `deleted`、`deleted_at`、`page_count`；
+> ⑥ §2.5.1 解析器接口签名按代码改；§2.3.1 注明 `constants.py` 的职责；红线 24 加例外表。
+> 以下为 v4.2 的原说明：> 相对 v4.1（v4.2，与现有代码对齐）：
 > ① 全文索引改为 `chunks.tsv` 生成列，取消 `chunk_parent` / `chunk_fts` 两张表和应用层双写；
 > ② `documents` 的外键列名统一为 `kb_id`；
 > ③ 向量库过滤规则按代码改写：metadata 不含 tenant_id，检索必带 kb_id，kb_id 归属必须先在 RLS 会话校验，单租户升格后置；
@@ -152,7 +159,7 @@ project_root/                          # README.md 目前是空文件
 │   │   ├── main.py / lifespan.py            # 待建
 │   │   ├── api/                             # routes/ middleware/ 只有 __init__；deps.py 空文件
 │   │   ├── core/
-│   │   │   ├── config/                      # settings / yaml_loader / constants ★
+│   │   │   ├── config/                      # settings / yaml_loader / constants；constants.py 只放非持久化常量，ErrorCode 里留的空占位类是为防循环依赖，带持久化值的枚举在 db/models.py 定义一份 ★v4.3
 │   │   │   ├── db/                           # engine / base / models / tenant_ctx / migrations(2 个版本)
 │   │   │   ├── models/                       # factory + providers ★（本机有，远端缺，见第一节）
 │   │   │   ├── rag/
@@ -211,7 +218,7 @@ reconcile：每日扫孤儿幂等清理（单机档启动时额外先跑一轮�
 | 视觉 embedding | `VisualEmbedder.embed(images) -> vectors` | local(clip) / local(siglip) / fake(仅测试) |
 | Reranker | `Reranker.rerank(query, docs) -> ranked` | local(bge-reranker) / api(jina) / fake(仅测试)；未配置 = None，检索保持 RRF 序 |
 | OCR | `OCREngine.recognize(image) -> text` | paddleocr / none |
-| 解析器 | `Loader.parse(file) -> ParsedDoc` | docling / mineru / fake(仅测试) |
+| 解析器 | `Loader.parse(data: bytes, filename) -> list[dict]`，返回 block 列表，没有对应解析器抛 `UnsupportedFileError` | docling / mineru / fake(仅测试) ★v4.3 |
 | 向量库 | §3.3 已有 `VectorStore` 工厂 | chroma(embedded/server) / milvus(仅集群) |
 | 对象存储/队列 | §2.2 已有抽象 | local/minio/s3；local/redis |
 
@@ -262,7 +269,7 @@ vectorstore: { provider: chroma, mode: embedded }   # 集群档: server 或 milv
 
 **文档入库（含三写一致性）**
 ```
-api → storage.put原件 → PG(documents: uploaded) → enqueue → 200{doc_id}
+api → storage.put原件 → PG(documents: uploading) → enqueue → 200{doc_id}
 worker: 状态→parsing → loader 解析 → 图片线/表格线分流 → chunker → 状态→indexing
         → 对象存储(原图) → PG 事务(image_records / tables / chunks，tsv 为生成列随 chunk 同事务落库)
         → Chroma(upsert×2) → 成功: indexed | 部分失败: partial(failed_items 入重放队列) | 整体失败: failed
@@ -290,9 +297,11 @@ reconcile: 每日扫三类孤儿 → dry-run 报告 → 幂等清理
 | /api/v1/auth/login | POST | username, password | access_token, refresh_token, user, role |
 | /api/v1/auth/refresh | POST | refresh_token | access_token |
 | /api/v1/users | GET/POST/PATCH | — | 用户管理（RBAC） |
-| /api/v1/kb | GET/POST | —/name, desc | 知识库列表/详情 |
+| /api/v1/kb | GET | page, page_size | 知识库列表，任何已登录角色；分页返回 items / total ★v4.3 |
+| /api/v1/kb | POST | name, description | 建库，仅 admin；建库时固化当前向量模型版本；向量模型未配置 50301；同租户重名 40001 ★v4.3 |
+| /api/v1/kb/{kb_id} | GET | — | 知识库详情，任何已登录角色；别的租户的库 40401 ★v4.3 |
 | /api/v1/documents | **GET** | kb_id?, status?, page | 文档列表（状态/failed_items 概览）★v4.1 补 |
-| /api/v1/documents | POST | kb_id, file(multipart), force? | doc_id（异步，亚秒返回） |
+| /api/v1/documents | POST | multipart：file、kb_id、force | doc_id（异步返回）。检查顺序：角色→库归属→解析器→向量模型版本→类型→大小。admin 和 member 可传，其他角色 40301；别的租户的库 40401；类型不在白名单、超过大小上限或空文件 40002；库固化的向量模型版本与当前不一致 40001；解析器或向量模型未配置 50301；同一库内同内容且未 force 40901；force=true 时重建已有文档并返回其 doc_id（`rebuilt=true`）；队列满 42901，本次上传整单撤销 ★v4.3 |
 | /api/v1/documents/{id} | GET | — | 状态机状态、failed_items、页数 |
 | /api/v1/documents/{id} | DELETE | — | 级联删除结果 |
 | /api/v1/documents/{id}/reindex | POST | scope(doc/image/table/chunk), ids? | **子项级重放**任务 id ★v4.1 明确 |
@@ -325,15 +334,16 @@ reconcile: 每日扫三类孤儿 → dry-run 报告 → 幂等清理
 | 40001 | 400 | 参数校验失败 | 表单标红 |
 | 40002 | 400 | 文件类型/大小不支持 | toast |
 | 40101 | 401 | 未认证/token 过期 | 刷新或跳登录 |
-| 40301 | 403 | 越权（跨租户/无 RBAC 权限） | 提示无权限 |
+| 40301 | 403 | 角色不足（RBAC）。跨租户访问不走这个码，资源按不存在返回 40401 ★v4.3 | 提示无权限 |
 | 40401 | 404 | 资源不存在 | 404 页 |
-| 40901 | 409 | content_hash 重复（未 force） | 提示可 force 重跑 |
+| 40901 | 409 | 同一知识库内 content_hash 重复且未 force | 提示可 force 重跑 ★v4.3 |
 | 42201 | 422 | BudgetGuard 预算超限(reject) | 提示额度 |
-| 42901 | 429 | 限流（tenant+user 双维度） | 退避重试提示 |
+| 42901 | 429 | 限流（tenant+user 双维度）；或入库队列已满，此时本次上传已整单撤销 ★v4.3 | 退避重试提示 |
 | 50001 | 500 | 检索三路全失败（熔断） | 友好提示+降级条 |
 | 50002 | 500 | 生成全链失败（含 fallback） | 返回原文片段兜底 |
 | 50003 | 500 | GPU OOM（本地模型） | 自动降级 CPU/退 API+提示 |
-| 50301 | 503 | 依赖不可用且无降级路径 | 稍后重试 |
+| 50301 | 503 | 依赖不可用且无降级路径；含解析器或向量模型未配置、队列正在关闭 | 稍后重试 |
+| 50000 | 500 | 未归类的内部错误；细节只写日志，不返回给前端 ★v4.3 | 友好提示 |
 
 ## 3.3 数据模型（唯一 schema 事实源）
 所有租户业务表含 tenant_id（库端约束 `tenant_id <> ''`）；PG 开 RLS（FORCE ROW LEVEL SECURITY + tenant 会话变量，业务连接用非 owner 角色，8-1）。写入的 tenant_id 只由 `core/db/tenant_ctx.py` 在 session flush 时统一加盖，业务代码不得手填；没有租户上下文时不得回退为无租户会话。★v4.2
@@ -341,9 +351,9 @@ reconcile: 每日扫三类孤儿 → dry-run 报告 → 幂等清理
 **检索与多模态实体** ★v4.2 重写
 ```sql
 documents(id, tenant_id, kb_id, filename, mime, content_hash,
-          status(uploading/parsing/indexing/indexed/partial/failed/deleted),
+          status(uploading/parsing/indexing/indexed/partial/failed)，没有 deleted ★v4.3,
           failed_items JSONB, -- [{type:image|table|chunk, id, reason, retry_count}]
-          deleted_at, page_count, created_at, updated_at)
+          page_count(未建), created_at, updated_at；没有 deleted_at，删除不软删 ★v4.3)
 image_records(id, tenant_id, doc_id, page, bbox JSONB, image_type, object_key,
               caption, caption_status(ok/failed), ocr_text, ocr_status, phash,
               text_offset INT, text_length INT, created_at)
@@ -431,7 +441,7 @@ agent_tasks(id, tenant_id, session_id FK→sessions ON DELETE CASCADE, goal, pla
 - **三写幂等**：id=`hash(doc_id+位置+内容)`，三处全 upsert/覆盖写；重跑 N 次不重复；
 - **写入顺序**：对象存储→PG 事务（chunks 落库，tsv 生成列随之生效）→Chroma（最后写，失败标 partial）；每日扫三类孤儿（对象存储无 PG 记录、Chroma 无 PG 记录、超期 failed/deleted）幂等清理，dry-run 先报告；单机档**进程启动时先跑一轮**（应对掉电/强杀）；★v4.2
 - **删文档级联清五处（先派生后源）**：Chroma text→Chroma visual→PG 表格+schema→PG image_records→对象存储；部分失败继续+记录，后台回收兜底；
-- **更新=先级联删+重入库**，content_hash 未变跳过，同 (tenant, hash) 已 indexed 复用，force=true 强制重建；
+- **更新=先级联删+重入库**，content_hash 未变跳过，同一知识库内同 content_hash 已存在且未 force 时拒绝（40901）；force=true 对已有文档重建，不新建行 ★v4.3；
 - **子项级重放（★v4.1 明确）**：failed_items 存 `{type, id, reason, retry_count}`，`POST /reindex` 按 scope=doc/image/table/chunk 粒度重放，只补失败子项，成功部分不动（幂等保证无副作用）。
 
 ### 3.4.5 降级与成本护栏（5-1~5-8）
@@ -468,10 +478,10 @@ AgentState：`retrieval_context / route / sub_queries / degraded_flags`。MCP：
 
 **文档入库状态机（4-2）**
 ```
-uploaded → parsing → indexing → indexed
+uploading → parsing → indexing → indexed
    │          │            └──────┴─→ partial（主体可检索，failed_items 支持子项级重放→indexed）
    └──────────→ failed（retry 整篇重放，先级联删残留）
-uploaded → deleted（软删，回收站默认保留 7 天，prune.sh/reconcile 清理）
+删除：先快照入回收站、再硬删本行，`documents.status` 里没有 deleted 状态；回收站默认保留 7 天，由 prune.sh/reconcile 清理。删除接口未实现 ★v4.3
 ```
 
 **Agent 轮次状态机（turn.status）**：running → completed | failed | cancelled；重试同轮以 `UNIQUE(session_id, turn_index)` 幂等覆盖；撤销 `DELETE WHERE turn_id=?` 清整轮。
@@ -556,4 +566,5 @@ uploaded → deleted（软删，回收站默认保留 7 天，prune.sh/reconcile
 22. **★单机 GPU 信号量=1 串行 + 模型懒加载，OOM 自动降级；本地 VLM 与常驻 embedding 模型互斥加载。**
 23. **★业务代码 import 不到任何 provider 具体类；`if provider == "..."` 这类分支只允许出现在 factory 目录内。换模型 = 只改 models.yaml + 重启，业务代码零 diff。（§2.5.1）**
 24. **★向量检索不带 tenant_id 过滤，租户边界靠 kb_id：传入检索的 kb_ids 必须先在 RLS 会话中校验归属；没有租户上下文不得开无租户会话读库。（§3.3）★v4.2**
+    例外只有两处，都是系统级的只读访问，不接收外部输入，不用于业务请求：① 启动对账用不受行级安全策略约束的连接做一次固定 SELECT，找出停在中间状态的文档重新入队；② 登录时按用户名查找用户，用户名是全局唯一的，此时还不知道租户。★v4.3**
 

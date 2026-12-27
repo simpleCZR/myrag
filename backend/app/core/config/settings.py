@@ -84,6 +84,12 @@ class RetrievalConfig(BaseModel):
     fts_lang_config: str = "simple"               # 必须与建 FTS 索引的 to_tsvector 配置一致
     fts_segmenter: Literal["jieba", "none"] = "jieba"     # "none" = 不分词，查询走 websearch_to_tsquery
 
+class UploadConfig(BaseModel):
+    """上传约束（§3.2 的 40002）。白名单是解析器能处理的扩展名，换解析器时跟着改。"""
+    max_mb: int = Field(20, ge=1)
+    allowed_exts: tuple[str, ...] = (".txt", ".md", ".markdown", ".text")
+
+
 class Settings(BaseModel):
     profile: str = "single_laptop"
     jwt_secret: str = ""
@@ -97,6 +103,7 @@ class Settings(BaseModel):
     storage: StorageConfig = StorageConfig()
     chroma: ChromaConfig = ChromaConfig()
     queue: QueueConfig = QueueConfig()
+    upload: UploadConfig = UploadConfig()
     gpu: GPUConfig = GPUConfig()
     runtime: RuntimeProfile = RuntimeProfile()
     degrade: DegradeMatrix = DegradeMatrix()

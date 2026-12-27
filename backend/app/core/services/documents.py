@@ -1,0 +1,75 @@
+"""文档上传的落库部分（§3.2，POST /api/v1/documents）：查重 → 存原件 → 建行 → 入队。
+
+顺序不能反：先存原件再建行，先提交再入队。
+- 有行没原件：启动对账会把这条行重新入队，worker 取不到原件，文档直接落 failed。
+- 没提交就入队：同进程的 worker 可能先于提交取到任务，查不到文档，文档停在 uploading。
+
+force=true 命中已有文档时走重建（§3.4.4）：不新建行、不重存原件，只把状态回到 uploading 再入队。
+"""
+from __future__ import annotations
+
+import uuid
+
+from sqlalchemy import delete, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.db import session_scope
+from app.core.db.models import DocStatus, Document
+from app.core.queue import IndexJob, TaskQueue
+from app.storage import ObjectStore, object_key
+
+
+class DuplicateDocument(Exception):
+    """同一知识库里已有内容相同的文档。"""
+
+    def __init__(self, doc_id: uuid.UUID) -> None:
+        super().__init__(str(doc_id))
+        self.doc_id = doc_id
+
+
+async def _find_duplicate(session: AsyncSession, kb_id: uuid.UUID, content_hash: str):
+    return (await session.execute(
+        select(Document.id).where(Document.kb_id == kb_id, Document.content_hash == content_hash))).first()
+
+
+async def _remove(tenant_id: str, doc_id: uuid.UUID) -> None:
+    async with session_scope(tenant_id) as session:
+        await session.execute(delete(Document).where(Document.id == doc_id))
+
+
+async def upload_document(tenant_id: str, *, kb_id: uuid.UUID, filename: str, mime_type: str,
+                          data: bytes, content_hash: str, force: bool,
+                          store: ObjectStore, queue: TaskQueue) -> dict:
+    """返回 {doc_id, rebuilt}。rebuilt=True 表示 force 命中了已有文档并触发了重建。"""
+    async with session_scope(tenant_id) as session:
+        dup = await _find_duplicate(session, kb_id, content_hash)
+    if dup is not None and not force:
+        raise DuplicateDocument(dup.id)
+
+    if dup is not None:
+        # force=true：对已有文档重建，不新建行。先让状态回到 uploading 再入队：
+        # 入队前进程挂掉，这条行会被启动对账重新入队；旧内容仍在库里可检索，不留中间态。
+        async with session_scope(tenant_id) as session:
+            await session.execute(
+                update(Document).where(Document.id == dup.id)
+                .values(status=DocStatus.uploading, error_msg="", failed_items=[]))
+        await queue.enqueue(IndexJob(tenant_id=tenant_id, doc_id=str(dup.id)))
+        return {"doc_id": str(dup.id), "rebuilt": True}
+
+    doc_id = uuid.uuid4()
+    storage_key = object_key(tenant_id, str(doc_id), filename)
+    await store.put(storage_key, data)            # 先存原件；存不下去时库里还没有行
+    async with session_scope(tenant_id) as session:
+        session.add(Document(id=doc_id, kb_id=kb_id, filename=filename, storage_key=storage_key,
+                             mime_type=mime_type, size_bytes=len(data), content_hash=content_hash,
+                             status=DocStatus.uploading, error_msg="", failed_items=[]))
+        await session.flush()                     # 约束错误在这里就冒出来，不留到提交
+    try:
+        await queue.enqueue(IndexJob(tenant_id=tenant_id, doc_id=str(doc_id)))   # 行已提交
+    except Exception:
+        # 入不了队就当这次上传没发生。留着行的话，下次启动对账会把它重新入队，
+        # 而用户按提示重传时又会撞上查重
+        await store.delete(storage_key)
+        await _remove(tenant_id, doc_id)
+        raise
+    return {"doc_id": str(doc_id), "rebuilt": False}
