@@ -38,6 +38,11 @@ queue:
   # reconcile_stuck_minutes: 30       # 停在中间状态多久没更新算卡住
   # reconcile_lock_ttl_seconds: 60    # redis 后端下对账锁的持有上限
 
+# --- 应用日志 ---
+logging:
+  level: info                 # debug / info / warning / error
+  fmt: console                # console(人看) / json(配了日志采集时用)
+
 # --- GPU（§3.4.7） ---
 gpu:
   enabled: false

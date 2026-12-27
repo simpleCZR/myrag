@@ -1,7 +1,7 @@
 """RedisQueue 集成测试：用真 Redis，没起就跳过。只用一个测试专用的 key，前后各清一次。"""
 
 import asyncio
-
+import time
 import pytest
 from redis import asyncio as aioredis
 from redis.exceptions import RedisError
@@ -104,12 +104,15 @@ async def test_lock_is_exclusive_and_release_is_owner_only():
 
 
 async def test_lock_expires_so_a_dead_holder_cannot_block_forever():
+    """持有者“崩了”不释放：锁过期后别人能拿到。用 Redis 自己的视角等 key 消失，不依赖宿主机时钟。"""
     client = aioredis.from_url(URL)
     key = "rag:test:lock"
-    a = rq.RedisLock(client, key, 200)                   # 200 毫秒后过期
     try:
-        assert await a.acquire() is True
-        await asyncio.sleep(0.4)                         # 持有者“崩了”，没释放
+        assert await rq.RedisLock(client, key, 100).acquire() is True
+        deadline = time.monotonic() + 5
+        while await client.exists(key) and time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+        assert await client.exists(key) == 0, f"lock did not expire, pttl={await client.pttl(key)}"
         assert await rq.RedisLock(client, key, 60_000).acquire() is True
     finally:
         await client.delete(key)

@@ -22,6 +22,7 @@ from app.storage import get_object_store
 from datetime import timedelta
 from app.core.queue.reconcile_loop import reconcile_loop
 from app.core.queue.redis import RedisLock
+from app.core.logging_setup import configure_logging
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +68,7 @@ async def _startup_reconcile(queue) -> None:
 
 @asynccontextmanager
 async def lifespan(app):
+    configure_logging(level=get_settings().logging.level, fmt=get_settings().logging.fmt)
     init_engine()
     queue = get_queue()
     logger.info("capabilities: %s", factory.capability_report())

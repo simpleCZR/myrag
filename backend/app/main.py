@@ -10,10 +10,12 @@ from app.api.routes.auth import router as auth_router
 from app.api.routes.kb import router as kb_router
 from app.lifespan import lifespan
 from app.api.routes.documents import router as documents_router
+from app.api.middleware.logging import RequestLoggingMiddleware
 
 def create_app() -> FastAPI:
     app = FastAPI(title="rag-backend", lifespan=lifespan)
     app.add_middleware(TenantContextMiddleware)
+    app.add_middleware(RequestLoggingMiddleware)       # 后加的在外层：要包住里面所有层
     install_error_handlers(app)
     app.include_router(auth_router)
     app.include_router(kb_router)

@@ -75,6 +75,7 @@ async def _scenario(doc_id: uuid.UUID) -> None:
 def test_startup_reconcile_and_worker_reach_indexed(tmp_path, monkeypatch):
     # 对象存储指到临时目录；否则会写到配置里的 /data/objects
     monkeypatch.setenv("CONFIG_ENV_storage__local_root", str(tmp_path / "objects"))
+    monkeypatch.setenv("CONFIG_ENV_queue__backend", "local")   # 本测试验证的是进程内队列下的启动对账
     get_settings.cache_clear()
     get_object_store.cache_clear()
     factory.reset_for_test()

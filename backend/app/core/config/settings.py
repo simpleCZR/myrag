@@ -54,6 +54,10 @@ class ChromaConfig(BaseModel):
     persist_dir: str = "/data/chroma"
     server_url: str | None = None
 
+class LoggingConfig(BaseModel):
+    """应用日志（§2.1 的 logging 中间件）。只写标准输出，由容器或服务管理器收走。"""
+    level: Literal["debug", "info", "warning", "error"] = "info"
+    fmt: Literal["console", "json"] = "console"        # console 给人看；配了日志采集时换 json
 
 class QueueConfig(BaseModel):
     backend: Literal["local", "redis"] = "local"
@@ -109,6 +113,7 @@ class Settings(BaseModel):
     storage: StorageConfig = StorageConfig()
     chroma: ChromaConfig = ChromaConfig()
     queue: QueueConfig = QueueConfig()
+    logging: LoggingConfig = LoggingConfig()
     upload: UploadConfig = UploadConfig()
     gpu: GPUConfig = GPUConfig()
     runtime: RuntimeProfile = RuntimeProfile()
