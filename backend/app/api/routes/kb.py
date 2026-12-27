@@ -12,7 +12,8 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 
-from app.api.deps import get_principal, require_roles
+from app.api.deps import get_principal, require_roles, user_uuid
+from app.storage import get_object_store
 from app.api.errors import ApiError, ApiResponse
 from app.api.security import Principal
 from app.core.config.constants import ErrorCode
@@ -78,3 +79,17 @@ async def get_kb(kb_id: uuid.UUID, principal: Principal = Depends(get_principal)
     if kb is None:
         raise ApiError(ErrorCode.NOT_FOUND, f"知识库不存在: {kb_id}")
     return ApiResponse(data=_item(kb))
+
+@router.delete("/{kb_id}", response_model=ApiResponse)
+async def delete_kb(kb_id: uuid.UUID,
+                    principal: Principal = Depends(require_roles("admin"))) -> ApiResponse:
+    """删知识库：库里每篇文档各留一份快照后删除，再删库行。有文档在处理中返回 40901，一篇不动。"""
+    try:
+        result = await kb_service.delete_kb(principal.tenant_id, kb_id,
+                                           deleted_by=user_uuid(principal), store=get_object_store())
+    except kb_service.KbNotFound:
+        raise ApiError(ErrorCode.NOT_FOUND, f"知识库不存在: {kb_id}")
+    except kb_service.KbInFlight as e:
+        raise ApiError(ErrorCode.DUPLICATE_CONTENT, "知识库里有正在处理的文档，完成后再删除",
+                       data={"doc_ids": e.doc_ids})
+    return ApiResponse(data=result)

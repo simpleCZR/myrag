@@ -62,3 +62,10 @@ async def kb_owned(kb_id: uuid.UUID):
     if row is None:
         raise ApiError(ErrorCode.NOT_FOUND, f"知识库不存在: {kb_id}")
     return row
+
+def user_uuid(principal: Principal) -> uuid.UUID | None:
+    """token 里的用户 id 转 uuid 给审计字段用；转不了记 None，不因为它挡住操作。"""
+    try:
+        return uuid.UUID(principal.user_id)
+    except ValueError:
+        return None

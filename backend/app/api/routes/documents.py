@@ -12,7 +12,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, File, Form, UploadFile
 from pydantic import BaseModel
 
-from app.api.deps import kb_owned, require_roles
+from app.api.deps import kb_owned, require_roles, user_uuid
 from app.api.errors import ApiError, ApiResponse
 from app.api.security import Principal
 from app.core.config.constants import ErrorCode
@@ -100,3 +100,17 @@ async def upload_document(
     return ApiResponse(data=UploadResult(doc_id=info["doc_id"], kb_id=str(kb_id), filename=filename,
                                         size_bytes=len(data), content_hash=content_hash,
                                         status=DocStatus.uploading.value, rebuilt=info["rebuilt"]).model_dump())
+
+@router.delete("/{doc_id}", response_model=ApiResponse)
+async def delete_document(doc_id: uuid.UUID,
+                          principal: Principal = Depends(require_roles("admin", "member"))) -> ApiResponse:
+    """删文档（§3.5）：快照入回收站、清派生数据、硬删本行。failures 里是没清掉的步骤。"""
+    try:
+        result = await doc_service.delete_document(principal.tenant_id, doc_id,
+                                                   deleted_by=user_uuid(principal), store=get_object_store())
+    except doc_service.DocNotFound:
+        raise ApiError(ErrorCode.NOT_FOUND, f"文档不存在: {doc_id}")
+    except doc_service.DocInFlight as e:
+        raise ApiError(ErrorCode.DUPLICATE_CONTENT, "文档正在处理中，完成后再删除",
+                       data={"doc_id": str(doc_id), "status": e.status.value})
+    return ApiResponse(data=result)

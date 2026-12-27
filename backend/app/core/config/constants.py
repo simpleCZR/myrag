@@ -40,7 +40,7 @@ class ErrorCode(IntEnumLike):
     UNAUTHENTICATED = 40101   # 401 未认证或 token 过期
     FORBIDDEN = 40301         # 403 越权
     NOT_FOUND = 40401         # 404
-    DUPLICATE_CONTENT = 40901 # 409 content_hash 重复且未 force
+    DUPLICATE_CONTENT = 40901 # 409 冲突：content_hash 重复且未 force；删除处理中的文档或非空且含处理中文档的知识库
     BUDGET_EXCEEDED = 42201   # 422
     RATE_LIMITED = 42901      # 429
     RETRIEVAL_FAILED = 50001  # 500

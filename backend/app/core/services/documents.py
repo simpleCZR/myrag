@@ -8,16 +8,17 @@ force=true 命中已有文档时走重建（§3.4.4）：不新建行、不重�
 """
 from __future__ import annotations
 
+import logging
 import uuid
 
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import session_scope
-from app.core.db.models import DocStatus, Document
+from app.core.db.models import DocStatus, Document, KnowledgeBase
 from app.core.queue import IndexJob, TaskQueue
 from app.storage import ObjectStore, object_key
-
+from app.core.services import recycle
 
 class DuplicateDocument(Exception):
     """同一知识库里已有内容相同的文档。"""
@@ -73,3 +74,46 @@ async def upload_document(tenant_id: str, *, kb_id: uuid.UUID, filename: str, mi
         await _remove(tenant_id, doc_id)
         raise
     return {"doc_id": str(doc_id), "rebuilt": False}
+
+logger = logging.getLogger(__name__)
+
+
+class DocNotFound(Exception):
+    """本租户下没有这篇文档。"""
+
+
+class DocInFlight(Exception):
+    """文档正在入库的中间状态，不能删。"""
+
+    def __init__(self, doc_id: uuid.UUID, status: DocStatus) -> None:
+        super().__init__(str(doc_id))
+        self.status = status
+
+
+async def delete_document(tenant_id: str, doc_id: uuid.UUID, *, deleted_by: uuid.UUID | None,
+                          store) -> dict:
+    """删一篇文档（§3.5）：查行加锁 → 拒绝处理中的 → 清向量 → 清原件 → 快照入回收站 → 硬删本行。
+
+    查行和删行在同一个事务里，行锁一直持有到提交：worker 这期间回写不到这篇，不会写进孤儿分块。
+    返回 {doc_id, kb_id, filename, failures}。
+    """
+    async with session_scope(tenant_id) as session:
+        doc = (await session.execute(
+            select(Document).where(Document.id == doc_id).with_for_update())).scalars().first()
+        if doc is None:                               # RLS：别的租户的文档在这里查不到
+            raise DocNotFound(doc_id)
+        if doc.status in recycle.IN_FLIGHT:
+            raise DocInFlight(doc_id, doc.status)
+        model_ver = (await session.execute(
+            select(KnowledgeBase.embed_model_ver).where(KnowledgeBase.id == doc.kb_id))).scalar()
+        failures = await recycle.purge_derived(session, doc, model_ver=model_ver, store=store)
+        recycle.add_snapshot(session, source_table="documents", source_pk=str(doc.id),
+                             snapshot=recycle.snapshot_row(doc, recycle.DOC_COLUMNS), deleted_by=deleted_by)
+        await session.flush()                        # 快照写不进去就到这里为止，行还没删
+        await session.execute(
+            delete(Document).where(Document.id == doc.id)
+            .execution_options(synchronize_session=False))   # 分块随外键级联删除
+    logger.info("document deleted: tenant=%s doc_id=%s kb_id=%s failures=%d",
+                tenant_id, doc_id, doc.kb_id, len(failures))
+    return {"doc_id": str(doc_id), "kb_id": str(doc.kb_id), "filename": doc.filename,
+            "failures": failures}
