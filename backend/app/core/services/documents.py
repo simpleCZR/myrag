@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import uuid
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import session_scope
@@ -89,6 +89,28 @@ class DocInFlight(Exception):
         super().__init__(str(doc_id))
         self.status = status
 
+async def get_document(session, doc_id: uuid.UUID) -> Document | None:
+    """按 id 取文档；别的租户的文档在 RLS 下查不到，返回 None。"""
+    return (await session.execute(
+        select(Document).where(Document.id == doc_id))).scalars().first()
+
+async def list_documents(session, *, kb_id: uuid.UUID | None = None, status: DocStatus | None = None,
+                        limit: int = 20, offset: int = 0) -> tuple[list[Document], int]:
+    """文档列表（§3.2）。newest first，id 做次序键保证分页稳定。kb_id 和 status 传哪个就按哪个过滤。"""
+    def _filtered(stmt):
+        if kb_id is not None:
+            stmt = stmt.where(Document.kb_id == kb_id)
+        if status is not None:
+            stmt = stmt.where(Document.status == status)
+        return stmt
+
+    total = (await session.execute(
+        _filtered(select(func.count()).select_from(Document)))).scalar()
+    rows = (await session.execute(
+        _filtered(select(Document))
+        .order_by(Document.created_at.desc(), Document.id)
+        .limit(limit).offset(offset))).scalars().all()
+    return list(rows), int(total or 0)
 
 async def delete_document(tenant_id: str, doc_id: uuid.UUID, *, deleted_by: uuid.UUID | None,
                           store) -> dict:

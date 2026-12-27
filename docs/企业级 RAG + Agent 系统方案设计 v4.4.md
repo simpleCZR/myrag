@@ -1,23 +1,28 @@
-# 企业级 RAG + Agent 系统方案设计 v4.3
-> 相对 v4.2（v4.3，与实现到 4-3 的代码对齐，改动处标 ★v4.3）：
+# 企业级 RAG + Agent 系统方案设计 v4.4
+> 相对 v4.3（v4.4，与实现到「文档管理接口」的代码对齐，改动处标 ★v4.4）：
+> ① §3.5 删除已实现：先快照入回收站、再清派生数据、硬删本行；新增知识库删除（仅 admin，级联）；
+> ② §3.2 接口表写实：补文档 GET 列表、GET 详情的字段与过滤；文档/知识库 DELETE 落表；40901 标注两种含义；
+> ③ §2.3.1 目录树按现有代码重画（main/lifespan/services/queue/storage/models 已建）；M03/M04/M08/M09/M14 状态更新；
+> ④ §3.3 补回收站表；§2.4 补删除流。
+> 以下为 v4.3 的原说明：相对 v4.2（v4.3，与实现到 4-3 的代码对齐，改动处标 ★v4.3）：
 > ① 错误码表补 `50000`，并按实现收紧 `40301`、`40901`、`42901`、`50301` 的含义；
 > ② §3.2 知识库接口写实：建库仅 admin，列表与详情任何已登录角色，建库固化向量模型版本，重名报 `40001`；
 > ③ §3.2 上传接口写实：表单字段、检查顺序、白名单与上限来自配置、队列满整单撤销；
 > ④ §3.4.4 查重范围由 (tenant, hash) 收紧为 (knowledge_base, hash)：`documents.kb_id` 只指向一个库，跨库无法复用；
 > ⑤ §3.1、§3.3、§3.5 的文档状态名改为 `uploading`，去掉未实现的 `deleted`、`deleted_at`、`page_count`；
 > ⑥ §2.5.1 解析器接口签名按代码改；§2.3.1 注明 `constants.py` 的职责；红线 24 加例外表。
-> 以下为 v4.2 的原说明：> 相对 v4.1（v4.2，与现有代码对齐）：
+> 以下为 v4.2 的原说明：相对 v4.1（v4.2，与现有代码对齐）：
 > ① 全文索引改为 `chunks.tsv` 生成列，取消 `chunk_parent` / `chunk_fts` 两张表和应用层双写；
 > ② `documents` 的外键列名统一为 `kb_id`；
 > ③ 向量库过滤规则按代码改写：metadata 不含 tenant_id，检索必带 kb_id，kb_id 归属必须先在 RLS 会话校验，单租户升格后置；
 > ④ rerank 开关写实：`retrieval.enable_rerank` 默认开、请求级可覆盖；
 > ⑤ 补 `JWT_SECRET` 启动校验、`.env` 加载说明、BM25 分词方案、架构守卫测试；
 > ⑥ 目录树和模块表按现有代码更新。改动处标 ★v4.2。
->
 > 相对 v4.0：① 修复结构性缺陷（auth 路由缺失、SSE 事件协议、全文索引同步、租户 collection 策略）；
 > ② 明确主部署形态为「单机 Docker（华硕天选 6 Pro 档）」，补充 GPU 资源管理与 WSL2 约束，高可用承诺改写为可恢复性承诺，集群化平移零代码改动；
 > ③ 补齐环境变量链、备份顺序、trace 保留期、子项级重放、debug 检索等完整性缺口。
 > 特性编号体系沿用（1-1…10-2），全文可反查，详见附录 B。
+> ⑤ §3.3 表名与列按 models.py 修正：回收站表名 recycle、schema_registry 登记的是业务库表，补 traces、audit_logs。
 
 ---
 
@@ -54,6 +59,7 @@
 | 成本 | 单问题平均 token 消耗较基线降 ≥ 30% | 语义缓存+上下文预算+路由直达 |
 
 ## 1.4 非目标（Non-Goals）⚠️
+
 1. **不做知识图谱/GraphRAG**：成本高收益不明，后续单独立项；
 2. **不做多向量 late-interaction**（ColQwen/ColPali）：Chroma 单向量组合不承载，预留阶段换 Milvus 后评估；
 3. **不做实时增量同步**（监听网盘/webhook）：更新走"上传即重入库"；
@@ -137,64 +143,77 @@
 |---|---|---|---|
 | M01 配置 | core/config/ | settings 唯一事实源（env>yaml>default 三级覆盖）、降级开关（5-1）、fallback_chain、**资源档（single_laptop/cluster）**、models.yaml 装配+启动自检（§2.5.4）★v4.2 | — |
 | M02 数据库 | core/db/ ★v4.2（原写 core/database/） | engine/models/tenant_ctx/迁移，DDL 单一事实源（§3.3） | M01 |
-| M03 RAG核心 | core/rag/ + core/models/ | 已有：consistency/retriever（FTS、hybrid、rerank、RRF）/embedders/chunking/vectorstore/gpu_manager；待建：prompt_assembler/query_transform/loaders/vision/tables/structured_store ★v4.2 | M01/M02 |
-| M05 Agent图 | core/agent/ | state/graph/nodes/prompts，只编排 | M03/M06 |
-| M06 MCP | core/mcp/ | client/tool_registry/executor/adapters，只做外部工具 | M01/M07 |
-| M07 Trace | core/trace/ | tracer/span/context/exporters/**retention（保留期清理）** | M01/M02 |
-| M08 服务层 | core/services/ | chat/document/ingestion/deletion/reconcile/session/session_file/kb/image/trace | M03/M05/M07 |
-| M09 API层 | app/api/ | routes+deps+middleware | M08 |
-| M10 工具 | core/utils/ | logger/ids/hash/retry | — |
-| M11 前端 | frontend/ | 六视图 | M09 |
-| M12 部署 | deploy/ | compose 单机+集群、Dockerfile×2、nginx、**备份/恢复/快照脚本** | 全部 |
-| M13 护栏 | app/guardrails/ | BudgetGuard/CircuitBreaker/ContextBudget/SemanticCache | M01 |
-| M14 测试评测 | tests/ | UT/集成/E2E + golden_set.jsonl | 全部 |
+| M03 RAG核心 | core/rag/ | 已有：consistency/retriever（FTS、hybrid、rerank、RRF）/embedders/chunking/vectorstore/gpu_manager/indexer/loaders(plain_text)/pg_sync_backend；待建：prompt_assembler/query_transform/vision/tables/structured_store/degrade ★v4.4 | M01/M02 |
+| M04 模型工厂 | core/models/ | factory + providers，装配与启动自检（§2.5.3）；当前只有 fake provider，真实 provider 待建 ★v4.4 | M01 |
+| M05 Agent图 | core/agent/ | state/graph/nodes/prompts，只编排（待建）★v4.4 | M03/M06 |
+| M06 MCP | core/mcp/ | client/tool_registry/executor/adapters，只做外部工具（待建）★v4.4 | M01/M07 |
+| M07 Trace | core/trace/ | tracer/span/context/exporters/**retention（保留期清理）**（待建）★v4.4 | M01/M02 |
+| M08 服务层 | core/services/ | 已有：auth/documents（上传、列表、详情、删除）/kb/recycle/reconcile/passwords；待建：chat/ingestion/session/session_file/image/trace ★v4.4 | M03/M05/M07 |
+| M09 API层 | app/api/ | 已有：routes（auth/kb/documents）、deps/errors/security、中间件（logging/tenant）、main/lifespan；待建：users/chat/sessions/trace/admin/system ★v4.4 | M08 |
+| M10 工具 | core/utils/ | logger/ids/hash/retry（当前只有 ids）★v4.4 | — |
+| M11 前端 | frontend/ | 六视图（目录未建）★v4.4 | M09 |
+| M12 部署 | deploy/ | compose 单机+集群、Dockerfile×2、nginx、**备份/恢复/快照脚本**（均为空文件，待填）★v4.4 | 全部 |
+| M13 护栏 | app/guardrails/ | BudgetGuard/CircuitBreaker/ContextBudget/SemanticCache（待建）★v4.4 | M01 |
+| M14 测试评测 | tests/ | UT + db 测试共 259 个用例；e2e/integration 与 golden_set.jsonl 待建 ★v4.4 | 全部 |
 
 **边界纪律**：`core/rag/` 只放知识检索、`core/mcp/` 只放外部工具、Agent 节点只编排；**任何代码不得感知部署形态**（单机/集群仅差配置，红线 21）。
 
-### 2.3.1 项目目录结构（完整，★v4.2 按现有代码更新）
+### 2.3.1 项目目录结构（完整，★v4.4 按现有代码重画）
 ```
 project_root/                          # README.md 目前是空文件
 ├── backend/
 │   ├── app/
-│   │   ├── main.py / lifespan.py            # 待建
-│   │   ├── api/                             # routes/ middleware/ 只有 __init__；deps.py 空文件
+│   │   ├── main.py / lifespan.py            # 已建：/health + 三组路由；启动对账与收尾
+│   │   ├── cli/create_user.py               # 建用户脚本
+│   │   ├── api/
+│   │   │   ├── deps.py / errors.py / security.py
+│   │   │   ├── middleware/                 # logging / tenant
+│   │   │   └── routes/                     # auth / kb / documents；users、chat、sessions、trace 待建
 │   │   ├── core/
 │   │   │   ├── config/                      # settings / yaml_loader / constants；constants.py 只放非持久化常量，ErrorCode 里留的空占位类是为防循环依赖，带持久化值的枚举在 db/models.py 定义一份 ★v4.3
-│   │   │   ├── db/                           # engine / base / models / tenant_ctx / migrations(2 个版本)
-│   │   │   ├── models/                       # factory + providers ★（本机有，远端缺，见第一节）
+│   │   │   ├── logging_setup.py
+│   │   │   ├── db/                           # engine / base / models / tenant_ctx / migrations(3 个版本)
+│   │   │   ├── models/                       # factory + providers/fake；真实 provider 待建
+│   │   │   ├── queue/                        # base / local / redis / worker / reconcile_loop
 │   │   │   ├── rag/
 │   │   │   │   ├── segment.py                # jieba 分词，建索引和查询共用
 │   │   │   │   ├── chunking/                 # base / text_chunker
 │   │   │   │   ├── embedders/                # service / batch / writes / vector_backend
 │   │   │   │   ├── retriever/                # base / fts / hybrid / rerank / fusion
 │   │   │   │   ├── vectorstore/              # base / chroma_store / tenant
-│   │   │   │   ├── consistency.py / gpu_manager.py
-│   │   │   │   ├── loaders/ preprocessors/ question_transform/
+│   │   │   │   ├── loaders/                  # base / plain_text
+│   │   │   │   ├── consistency.py / gpu_manager.py / indexer.py / pg_sync_backend.py
+│   │   │   │   ├── preprocessors/ question_transform/
 │   │   │   │   ├── structured_store/ tables/ vision/     # 只有 __init__，待建
 │   │   │   │   └── prompt_assembler.py degrade.py         # 待建
-│   │   │   ├── agent/ mcp/ memory/           # 只有 __init__，待建
-│   │   │   └── services/ trace/ queue/ utils/ # 目录尚不存在，待建
-│   │   ├── guardrails/ schemas/ storage/     # 只有 __init__，待建
+│   │   │   ├── services/                    # auth / documents / kb / recycle / reconcile / passwords
+│   │   │   ├── agent/ mcp/ memory/ trace/    # 只有 __init__，待建
+│   │   │   └── utils/                       # ids
+│   │   ├── guardrails/                       # 只有 __init__，待建
+│   │   └── storage/                          # base / local
 │   ├── configs/                              # base / single_laptop / dev / models；prod.yaml 待建
 │   ├── tests/
 │   │   ├── conftest.py
-│   │   ├── unit/                             # test_config_factory / test_tenant_ctx / rag/(6 个)
-│   │   ├── db/                               # test_models_meta / test_fts_orm / test_tenant_rls
+│   │   ├── unit/                             # 配置/日志/路由/队列/对账/存储/租户上下文等 + rag/
+│   │   ├── db/                               # auth / kb / documents(上传、列表详情、删除) / delete / chunk_parent_child / fts / rls 等
 │   │   └── e2e/ integration/                 # 空目录；golden_set.jsonl 待建
 │   ├── pyproject.toml                        # 没有 requirements.txt
 │   ├── Dockerfile / worker.Dockerfile         # 空文件，M12 填
 │   └── alembic.ini
 ├── deploy/                                    # 两个 compose 都是空文件，M12 填
-├── frontend/ docs/ storage/                   # 尚不存在，待建
+├── docs/                                     # 本文档
+├── frontend/ storage/                         # 尚不存在，待建
 ├── .gitignore .gitattributes README.md
-
 ```
 
 ## 2.4 数据流（核心链路）
 ```
-上传流：api 校验 → 对象存储原件 → enqueue → 返回 doc_id
+上传流：api 校验 → 对象存储原件 → PG 建行 → 提交后 enqueue → 返回 doc_id
         worker 消费 → 解析(loader) → 图片/表格分流 → chunk → 三写入库 → 状态机回写
-reconcile：每日扫孤儿幂等清理（单机档启动时额外先跑一轮）
+删除流：api 校验角色与归属 → 处理中拒绝(40901) → 行快照入回收站 ★v4.4
+        → 清派生数据（向量/分块/原件，失败记 failures 不阻塞）→ 硬删本行
+        删知识库：每篇文档各留一份快照后删除，再删库行 ★v4.4
+reconcile：启动时把停在中间状态的文档重新入队；定期清到期回收站快照与孤儿（单机档启动时额外先跑一轮）
 
 问答流：api 鉴权 → Agent 图 session/intent → [semantic] condense → sub_query → 逐条路由
         → 三路并行召回（降级容错） → RRF 融合 → rerank(GPU 信号量串行)
@@ -208,6 +227,7 @@ reconcile：每日扫孤儿幂等清理（单机档启动时额外先跑一轮�
 ## 2.5 模型底座工厂与配置驱动换底座（★v4.1 新增，开发前置约束）
 
 ### 2.5.1 设计原则：改配置即换底座
+
 全系统所有"外部能力"（LLM、VLM、文本 embedding、视觉 embedding、reranker、OCR、解析器、向量库、对象存储、队列）**一律不允许在业务代码里出现具体厂商/实现的名字**。业务代码只依赖抽象接口，实例由工厂在启动时按 `configs/models.yaml` + env 装配。
 
 | 层级 | 抽象接口（Protocol/ABC） | 可换底座（yaml provider 枚举） |
@@ -269,13 +289,14 @@ vectorstore: { provider: chroma, mode: embedded }   # 集群档: server 或 milv
 
 **文档入库（含三写一致性）**
 ```
-api → storage.put原件 → PG(documents: uploading) → enqueue → 200{doc_id}
+api → storage.put原件 → PG(documents: uploading) → 提交事务 → enqueue → 200{doc_id}
 worker: 状态→parsing → loader 解析 → 图片线/表格线分流 → chunker → 状态→indexing
         → 对象存储(原图) → PG 事务(image_records / tables / chunks，tsv 为生成列随 chunk 同事务落库)
         → Chroma(upsert×2) → 成功: indexed | 部分失败: partial(failed_items 入重放队列) | 整体失败: failed
 reconcile: 每日扫三类孤儿 → dry-run 报告 → 幂等清理
 ```
 ★v4.2：没有独立的全文索引写入，`chunks.tsv` 由 PG 从 `content_seg` 派生。
+★v4.4：先提交再入队。同进程 LocalQueue 下，worker 可能在事务提交前取到任务、查不到文档，状态永远停在 `uploading`。
 
 **语义问答**
 ```
@@ -291,30 +312,31 @@ reconcile: 每日扫三类孤儿 → dry-run 报告 → 幂等清理
 ## 3.2 接口设计
 统一约定：JWT Bearer 认证；响应包 `{code, message, data}`；分页 `page/page_size`；所有资源按 tenant 隔离；限流按 **tenant+user 双维度**（中间件，Redis 滑窗）。请求入口的 `deps.py` 负责每请求一个 session、`set_tenant`，以及校验入参 `kb_id` 属于当前租户（§3.3）。★v4.2
 
-**核心 API**
-| 路径 | 方法 | 入参 | 出参 |
-|---|---|---|---|
-| /api/v1/auth/login | POST | username, password | access_token, refresh_token, user, role |
-| /api/v1/auth/refresh | POST | refresh_token | access_token |
-| /api/v1/users | GET/POST/PATCH | — | 用户管理（RBAC） |
-| /api/v1/kb | GET | page, page_size | 知识库列表，任何已登录角色；分页返回 items / total ★v4.3 |
-| /api/v1/kb | POST | name, description | 建库，仅 admin；建库时固化当前向量模型版本；向量模型未配置 50301；同租户重名 40001 ★v4.3 |
-| /api/v1/kb/{kb_id} | GET | — | 知识库详情，任何已登录角色；别的租户的库 40401 ★v4.3 |
-| /api/v1/documents | **GET** | kb_id?, status?, page | 文档列表（状态/failed_items 概览）★v4.1 补 |
-| /api/v1/documents | POST | multipart：file、kb_id、force | doc_id（异步返回）。检查顺序：角色→库归属→解析器→向量模型版本→类型→大小。admin 和 member 可传，其他角色 40301；别的租户的库 40401；类型不在白名单、超过大小上限或空文件 40002；库固化的向量模型版本与当前不一致 40001；解析器或向量模型未配置 50301；同一库内同内容且未 force 40901；force=true 时重建已有文档并返回其 doc_id（`rebuilt=true`）；队列满 42901，本次上传整单撤销 ★v4.3 |
-| /api/v1/documents/{id} | GET | — | 状态机状态、failed_items、页数 |
-| /api/v1/documents/{id} | DELETE | — | 级联删除结果 |
-| /api/v1/documents/{id}/reindex | POST | scope(doc/image/table/chunk), ids? | **子项级重放**任务 id ★v4.1 明确 |
-| /api/v1/chat | POST | session_id?, query, kb_id?, attachments?, stream=true | **SSE 事件流（见下表）** |
-| /api/v1/sessions | GET/POST | —/kb_id, title? | 会话列表（含 context_policy） |
-| /api/v1/sessions/{id} | DELETE/PATCH | —/status(archive) | 级联清理/归档 |
-| /api/v1/sessions/{id}/turns/{turn_id} | DELETE | — | 撤销整轮 |
-| /api/v1/session-files | POST | session_id, file, mode(temp/ingest) | file_id |
-| /api/v1/images/{id}/raw | GET | — | 302 签名 URL（鉴权回链） |
-| /api/v1/trace/{run_id} | GET | — | span 树（kind/degraded/token） |
-| /api/v1/debug/retrieval | POST | query, kb_id | **各路召回原始得分+RRF/rerank 序对照**（调优用）★v4.1 补 |
-| /api/v1/admin/reconcile | POST | dry_run? | 孤儿扫描报告 |
-| /api/v1/system/degrade | GET | — | 能力开关状态+降级率+GPU/模型加载状态 |
+**核心 API**（状态列为实现现状 ★v4.4；未标「已实现」的均为待建）
+| 路径 | 方法 | 入参 | 出参 | 状态 |
+|---|---|---|---|---|
+| /api/v1/auth/login | POST | username, password | access_token, refresh_token, user, role | 已实现 |
+| /api/v1/auth/refresh | POST | refresh_token | access_token | 已实现 |
+| /api/v1/users | GET/POST/PATCH | — | 用户管理（RBAC） | 待建 |
+| /api/v1/kb | GET | page, page_size | 知识库列表，任何已登录角色；分页返回 items / total / page / page_size ★v4.3 | 已实现 |
+| /api/v1/kb | POST | name, description | 建库，仅 admin；建库时固化当前向量模型版本；向量模型未配置 50301；同租户重名 40001 ★v4.3 | 已实现 |
+| /api/v1/kb/{kb_id} | GET | — | 知识库详情，任何已登录角色；别的租户的库 40401 ★v4.3 | 已实现 |
+| /api/v1/kb/{kb_id} | DELETE | — | 仅 admin。库里每篇文档各留一份快照后删除，再删库行；有文档在处理中返回 40901（data 带doc_ids），一篇不动；别的租户的库 40401 ★v4.4 | 已实现 |
+| /api/v1/documents | GET | kb_id?, status?, page, page_size(≤100) | 文档列表，任何已登录角色（含 readonly）；返回 items / total / page / page_size；item 含 doc_id、kb_id、filename、status、size_bytes、content_hash、failed_count、created_at、updated_at；按 created_at 倒序、id 为次序键；kb_id 归属先在 RLS 会话校验，别的租户的库 40401 ★v4.4 | 已实现 |
+| /api/v1/documents | POST | multipart：file、kb_id、force | doc_id（异步返回）。检查顺序：角色→库归属→解析器→向量模型版本→类型→大小。admin 和 member 可传，其他角色 40301；别的租户的库 40401；类型不在白名单、超过大小上限或空文件 40002；库固化的向量模型版本与当前不一致 40001；解析器或向量模型未配置 50301；同一库内同内容且未 force 40901；force=true 时重建已有文档并返回其 doc_id（`rebuilt=true`）；队列满 42901，本次上传整单撤销 ★v4.3 | 已实现 |
+| /api/v1/documents/{id} | GET | — | 文档详情，任何已登录角色：列表项全部字段 + mime_type、error_msg（非空列，没出过错是空串 `""`）、failed_items；别的租户或不存在 40401；page_count 未建 ★v4.4 | 已实现 |
+| /api/v1/documents/{id} | DELETE | — | 级联删除结果（已清步骤与 failures，见 §3.5）；仅 admin 和 member；处理中 40901（data 带 status）；不存在 40401 ★v4.4 | 已实现 |
+| /api/v1/documents/{id}/reindex | POST | scope(doc/image/table/chunk), ids? | **子项级重放**任务 id ★v4.1 明确 | 待建 |
+| /api/v1/chat | POST | session_id?, query, kb_id?, attachments?, stream=true | **SSE 事件流（见下表）** | 待建 |
+| /api/v1/sessions | GET/POST | —/kb_id, title? | 会话列表（含 context_policy） | 待建 |
+| /api/v1/sessions/{id} | DELETE/PATCH | —/status(archive) | 级联清理/归档 | 待建 |
+| /api/v1/sessions/{id}/turns/{turn_id} | DELETE | — | 撤销整轮 | 待建 |
+| /api/v1/session-files | POST | session_id, file, mode(temp/ingest) | file_id | 待建 |
+| /api/v1/images/{id}/raw | GET | — | 302 签名 URL（鉴权回链） | 待建 |
+| /api/v1/trace/{run_id} | GET | — | span 树（kind/degraded/token） | 待建 |
+| /api/v1/debug/retrieval | POST | query, kb_id | **各路召回原始得分+RRF/rerank 序对照**（调优用）★v4.1 补 | 待建 |
+| /api/v1/admin/reconcile | POST | dry_run? | 孤儿扫描报告 | 待建（暂缓，需要时再做） |
+| /api/v1/system/degrade | GET | — | 能力开关状态+降级率+GPU/模型加载状态 | 待建 |
 
 **SSE 事件协议（前后端联调契约，★v4.1 新增）**
 | event | data 结构 | 说明 |
@@ -336,7 +358,7 @@ reconcile: 每日扫三类孤儿 → dry-run 报告 → 幂等清理
 | 40101 | 401 | 未认证/token 过期 | 刷新或跳登录 |
 | 40301 | 403 | 角色不足（RBAC）。跨租户访问不走这个码，资源按不存在返回 40401 ★v4.3 | 提示无权限 |
 | 40401 | 404 | 资源不存在 | 404 页 |
-| 40901 | 409 | 同一知识库内 content_hash 重复且未 force | 提示可 force 重跑 ★v4.3 |
+| 40901 | 409 | 两种含义：① 同一知识库内 content_hash 重复且未 force（data 带doc_id、kb_id）；② 文档或知识库正在处理中、不能删除（data 带status 或 doc_ids）★v4.4 | ① 提示可 force 重跑；② 提示稍后再删 |
 | 42201 | 422 | BudgetGuard 预算超限(reject) | 提示额度 |
 | 42901 | 429 | 限流（tenant+user 双维度）；或入库队列已满，此时本次上传已整单撤销 ★v4.3 | 退避重试提示 |
 | 50001 | 500 | 检索三路全失败（熔断） | 友好提示+降级条 |
@@ -357,9 +379,20 @@ documents(id, tenant_id, kb_id, filename, mime, content_hash,
 image_records(id, tenant_id, doc_id, page, bbox JSONB, image_type, object_key,
               caption, caption_status(ok/failed), ocr_text, ocr_status, phash,
               text_offset INT, text_length INT, created_at)
-table_schema_registry(id, tenant_id, doc_id, table_name, table_desc, columns JSONB,
-                     row_count, table_status(ok/degraded), created_at)
+-- 精确数据路由：登记业务库里的表，供 NL2SQL 用 ★v4.4 按代码修正
+schema_registry(id INT, tenant_id, table_name, dsn_alias,   -- 指向 settings.database.business_dsns 的一个库
+                owner_dept,            -- 部门级权限校验用
+                columns JSONB,         -- [{name, type, comment}]
+                row_count_approx BIGINT, enabled BOOL)
+                -- UNIQUE(tenant_id, table_name, dsn_alias)
+-- 文档内抽取表格的登记（带 doc_id、table_desc）和 table_rows 尚未建，表格线实现时再定 ★v4.4
 table_rows(id, schema_id, row_index INT, row_data JSONB)
+
+-- 回收站（唯一删除通道）★v4.4：删除一律走服务层，先把原行快照写进本表，再删原行；原表没有"软删状态"
+recycle(id BIGINT, tenant_id, source_table,    -- documents / knowledge_bases / ...
+        source_pk varchar(64),                 -- 原表主键，按字符串存
+        row_snapshot JSONB, deleted_by uuid, deleted_at)
+-- 没有到期时间列：保留期从 deleted_at 起算，到期快照由 reconcile 清除
 
 -- chunk（表名 chunks）—— 全文索引内嵌，没有独立的 fts 表
 chunks(
@@ -395,7 +428,14 @@ tool_calls(id, tenant_id, turn_id FK→turns ON DELETE CASCADE, seq, tool_name,
 agent_tasks(id, tenant_id, session_id FK→sessions ON DELETE CASCADE, goal, plan JSONB,
            status(planning/running/waiting_user/done/failed/cancelled),
            step_cursor, context JSONB, result JSONB, error_msg, created_at, updated_at)
-
+traces(id uuid, tenant_id, turn_id FK→turns ON DELETE SET NULL,   -- 删 turn 保留 trace
+       trace_id varchar(64),        -- 贯穿一次请求
+       span_name varchar(128),      -- rewrite / retrieve / rerank ...
+       span_data JSONB, created_at)  -- 耗时/入参摘要/命中数
+   -- kind/status/token/degraded 和 parent_span_id 没有独立列 ★v4.4
+audit_logs(id BIGINT, tenant_id, user_id FK→users ON DELETE SET NULL,   -- 删用户置空
+           action,            -- login/upload/delete/query ...
+           target, detail JSONB, created_at)
 ```
 
 **向量库租户策略（★v4.2 按代码修订，解决 collection 爆炸）**
@@ -411,6 +451,7 @@ agent_tasks(id, tenant_id, session_id FK→sessions ON DELETE CASCADE, goal, pla
 
 ### 3.4.1 多模态摄入
 **图片线（2-1/2-2/2-3）**——一张图四种表示，原则「Chroma 找图、PG 管图、对象存储存图」：
+
 | 表示 | 用途 | 存储 |
 |---|---|---|
 | 原图二进制 | 回链展示、喂多模态 LLM | 对象存储 `{doc_id}/{image_id}.png` |
@@ -420,7 +461,7 @@ agent_tasks(id, tenant_id, session_id FK→sessions ON DELETE CASCADE, goal, pla
 
 管道：`image_filter`（pHash 去重+尺寸阈值 64×64+去装饰）→ `classifier`（chart/table 图→表格线；其余→caption 线）→ caption+视觉向量+OCR → 三处落库。**caption 失败按失败处理（4-6）**：重试 3 次标 failed 不写脏 caption，原图/向量/OCR 照常入库仍可召回，failed_items 记 `{type:image, id}` 可子项级重放。
 
-**表格线（2-4）**——结构化+语义双写：TSR→PG 建表+schema_registry（Text2SQL）；行组带表头+单位→Chroma；Markdown 兜底；大表靠 SQL 聚合不塞全表。
+**表格线（2-4）**——结构化+语义双写：TSR→PG 建表+schema_registry（Text2SQL）；行组带表头+单位→Chroma；Markdown 兜底；大表靠 SQL 聚合不塞全表。抽取表格自己的登记表未建，现有 schema_registry 登记的是业务库表 ★v4.4
 
 ### 3.4.2 chunk 策略（3-1/3-2/2-5/3-3）
 1. **结构化感知切分**：按标题层级/段落/版面切，不切断标题/表格/占位符；带 heading_path/page/section_id；无结构退化 512/64；
@@ -440,7 +481,7 @@ agent_tasks(id, tenant_id, session_id FK→sessions ON DELETE CASCADE, goal, pla
 ### 3.4.4 一致性与级联（4-1~4-5）
 - **三写幂等**：id=`hash(doc_id+位置+内容)`，三处全 upsert/覆盖写；重跑 N 次不重复；
 - **写入顺序**：对象存储→PG 事务（chunks 落库，tsv 生成列随之生效）→Chroma（最后写，失败标 partial）；每日扫三类孤儿（对象存储无 PG 记录、Chroma 无 PG 记录、超期 failed/deleted）幂等清理，dry-run 先报告；单机档**进程启动时先跑一轮**（应对掉电/强杀）；★v4.2
-- **删文档级联清五处（先派生后源）**：Chroma text→Chroma visual→PG 表格+schema→PG image_records→对象存储；部分失败继续+记录，后台回收兜底；
+- **删文档级联清五处（先派生后源）**：Chroma text→Chroma visual→PG 表格+schema→PG image_records→对象存储；部分失败继续+记录，后台回收兜底；★v4.4 现状：已实现部分为文本向量、分块、原件；视觉与表格模块建成后接入同一级联。
 - **更新=先级联删+重入库**，content_hash 未变跳过，同一知识库内同 content_hash 已存在且未 force 时拒绝（40901）；force=true 对已有文档重建，不新建行 ★v4.3；
 - **子项级重放（★v4.1 明确）**：failed_items 存 `{type, id, reason, retry_count}`，`POST /reindex` 按 scope=doc/image/table/chunk 粒度重放，只补失败子项，成功部分不动（幂等保证无副作用）。
 
@@ -481,7 +522,13 @@ AgentState：`retrieval_context / route / sub_queries / degraded_flags`。MCP：
 uploading → parsing → indexing → indexed
    │          │            └──────┴─→ partial（主体可检索，failed_items 支持子项级重放→indexed）
    └──────────→ failed（retry 整篇重放，先级联删残留）
-删除：先快照入回收站、再硬删本行，`documents.status` 里没有 deleted 状态；回收站默认保留 7 天，由 prune.sh/reconcile 清理。删除接口未实现 ★v4.3
+
+删除（★v4.4 已实现）：不软删，`documents.status` 里没有 deleted 状态。
+  api（admin/member）→ 处理中（uploading/parsing/indexing）拒绝，40901 带 status
+  → 改为“整行快照入 recycle（保留 7 天）→ 清派生数据：向量、分块、原件
+  （先派生后源；某一步失败继续往下清，记入返回值的 failures，不阻塞）
+  → 硬删本行（chunks 靠外键级联随行删除）
+  回收站到期快照由 reconcile 定期清除；prune.sh 为集群档的补充手段。
 ```
 
 **Agent 轮次状态机（turn.status）**：running → completed | failed | cancelled；重试同轮以 `UNIQUE(session_id, turn_index)` 幂等覆盖；撤销 `DELETE WHERE turn_id=?` 清整轮。
@@ -526,6 +573,7 @@ uploading → parsing → indexing → indexed
 **测试评测（10-1）**：UT（chunker/RRF/SQLGuard/image_filter/condense/路由/确定性 id/**gpu_manager 状态机**/租户上下文/**架构守卫：业务目录无 provider import**★v4.2）；集成（testcontainers：三写幂等重跑、级联删五处清空、caption 失败→partial+子项重放、Text2SQL 端到端、多路降级、孤儿回收、**GPU OOM 自愈模拟**、RLS 跨租户拦截）；E2E（httpx：上传→入库→问答含图片回链/表格精确/降级）。**golden_set.jsonl 判分**：route 准确率、Recall@K、精确路行级一致、LLM-as-judge 覆盖度；护栏负例 100% 拦截/降级/标 partial，**未达阈值不放行**。另增单机基准脚本：实测 QPS/P95/VRAM 峰值写入 README。
 
 ## B. 特性 → 章节 → 模块反查索引
+
 | 特性组 | 依据章节 | 落位模块 |
 |---|---|---|
 | 1-1~1-9 检索生成 | §3.4.3/§3.4.8/§3.2 | M03 retriever/reranker/query_transform/prompt_assembler |
@@ -540,8 +588,9 @@ uploading → parsing → indexing → indexed
 | 10-1~10-2 评测落地 | 附录A/§1.3 | M14 + M01/M12 |
 | ★GPU 资源管理（v4.1） | §3.4.7 | M03 gpu_manager + configs/models.yaml |
 | ★模型工厂（v4.1） | §2.5 | M01 models.yaml + core/models/factory.py ★v4.2 |
+| ★删除与回收站（v4.4） | §3.5/§3.4.4/§3.3 | M08 services/recycle、documents、kb + queue/reconcile_loop ★v4.4 |
 
-## C. 关键设计决策与红线（23 条）
+## C. 关键设计决策与红线（24 条）
 1. ColQwen/ColPali 多向量已砍；视觉召回用「全局单向量+caption+rerank」兜，未来换 Milvus。
 2. Text2SQL 必过三道护栏（只读/白名单按 tenant 隔离/强制 LIMIT+超时），schema linking 先行、结果带单位。
 3. 图片三处分离（对象存储/PG/Chroma），禁止原图塞 PG 或 Chroma，依赖 ObjectStorage 抽象。
@@ -567,4 +616,4 @@ uploading → parsing → indexing → indexed
 23. **★业务代码 import 不到任何 provider 具体类；`if provider == "..."` 这类分支只允许出现在 factory 目录内。换模型 = 只改 models.yaml + 重启，业务代码零 diff。（§2.5.1）**
 24. **★向量检索不带 tenant_id 过滤，租户边界靠 kb_id：传入检索的 kb_ids 必须先在 RLS 会话中校验归属；没有租户上下文不得开无租户会话读库。（§3.3）★v4.2**
     例外只有两处，都是系统级的只读访问，不接收外部输入，不用于业务请求：① 启动对账用不受行级安全策略约束的连接做一次固定 SELECT，找出停在中间状态的文档重新入队；② 登录时按用户名查找用户，用户名是全局唯一的，此时还不知道租户。★v4.3**
-
+25. **★删除只有回收站一个通道：先快照入 recycle 再硬删原行，原表不设软删状态，查询里不得出现 status != 'deleted' 之类的过滤。★v4.4**

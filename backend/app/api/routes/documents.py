@@ -9,20 +9,22 @@ import hashlib
 import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, Form, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 from pydantic import BaseModel
 
-from app.api.deps import kb_owned, require_roles, user_uuid
+from app.api.deps import get_principal, kb_owned, require_roles, user_uuid
 from app.api.errors import ApiError, ApiResponse
 from app.api.security import Principal
 from app.core.config.constants import ErrorCode
 from app.core.config.settings import get_settings
-from app.core.db.models import DocStatus
+from app.core.db.models import DocStatus, Document
 from app.core.models import factory
 from app.core.queue import QueueClosed, QueueFull, get_queue
 from app.core.services import documents as doc_service
 from app.core.services import kb as kb_service
 from app.storage import get_object_store
+from datetime import datetime
+from app.core.db import session_scope
 
 router = APIRouter(prefix="/api/v1/documents", tags=["documents"])
 
@@ -114,3 +116,46 @@ async def delete_document(doc_id: uuid.UUID,
         raise ApiError(ErrorCode.DUPLICATE_CONTENT, "文档正在处理中，完成后再删除",
                        data={"doc_id": str(doc_id), "status": e.status.value})
     return ApiResponse(data=result)
+
+class DocSummary(BaseModel):
+    doc_id: str
+    kb_id: str
+    filename: str
+    status: str
+    size_bytes: int
+    content_hash: str
+    failed_count: int
+    created_at: datetime
+    updated_at: datetime
+
+def _summary(doc) -> dict:
+    return DocSummary(doc_id=str(doc.id), kb_id=str(doc.kb_id), filename=doc.filename,
+                      status=doc.status.value, size_bytes=doc.size_bytes,
+                      content_hash=doc.content_hash, failed_count=len(doc.failed_items or []),
+                      created_at=doc.created_at, updated_at=doc.updated_at).model_dump(mode="json")
+
+@router.get("", response_model=ApiResponse)
+async def list_documents(kb_id: uuid.UUID | None = Query(None),
+                         status: DocStatus | None = Query(None),
+                         page: int = Query(1, ge=1),
+                         page_size: int = Query(20, ge=1, le=100),
+                         principal: Principal = Depends(get_principal)) -> ApiResponse:
+    """文档列表：任何已登录角色。按库过滤时库必须属于本租户，别的租户的库 40401。"""
+    if kb_id is not None:
+        await kb_owned(kb_id)
+    async with session_scope(principal.tenant_id) as session:
+        rows, total = await doc_service.list_documents(session, kb_id=kb_id, status=status,
+                                                       limit=page_size, offset=(page - 1) * page_size)
+        items = [_summary(d) for d in rows]
+    return ApiResponse(data={"items": items, "total": total, "page": page, "page_size": page_size})
+
+@router.get("/{doc_id}", response_model=ApiResponse)
+async def get_document(doc_id: uuid.UUID, principal: Principal = Depends(get_principal)) -> ApiResponse:
+    """文档详情：状态机状态、failed_items、错误信息。任何已登录角色。"""
+    async with session_scope(principal.tenant_id) as session:
+        doc = await doc_service.get_document(session, doc_id)
+        if doc is None:                       # RLS：别的租户的文档查不到
+            raise ApiError(ErrorCode.NOT_FOUND, f"文档不存在: {doc_id}")
+        data = {**_summary(doc), "mime_type": doc.mime_type, "error_msg": doc.error_msg,
+                "failed_items": list(doc.failed_items or [])}
+    return ApiResponse(data=data)
