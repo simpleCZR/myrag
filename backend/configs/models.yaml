@@ -39,11 +39,14 @@ parser:
 #   model: qwen-vl-max
 #   api_key_env: DASHSCOPE_API_KEY
 
-# text_embedding:
-#   provider: local              # local(bge-m3) / api(azure-openai / dashscope)
-#   model: bge-m3
-#   model_ver: bge-m3-v1
-#   device: gpu                  # gpu 不可达自动落 cpu（gpu_manager 接管）
+text_embedding:
+  provider: local                # local(bge-m3) / fake
+  kind: text_embedding
+  model: E:\AI\models\bge-m3
+  model_ver: bge-m3-v1           # collection 名内嵌 model_ver，换模型必改（红线 10）
+  device: gpu                    # gpu 不可达自动落 cpu
+  normalize: true
+  batch_size: 32
 
 # visual_embedding:
 #   provider: local              # local(clip) / local(siglip)
