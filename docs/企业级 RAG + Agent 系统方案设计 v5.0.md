@@ -302,10 +302,10 @@ reconcile: 启动时重入队中间状态；每日扫孤儿 → dry-run 报告 �
 | users | 用户名全局唯一（租户只隔离数据）；`role ∈ admin/member/readonly` |
 | knowledge_bases | 建库固化 `embed_model_ver`（红线 10）；`UNIQUE(tenant_id, name)` |
 | documents | 状态 `uploading→parsing→indexing→indexed / partial / failed`，**没有 deleted 状态**；`failed_items [{type,id,reason,retry_count}]`；`kb_id` 只指向一个库，查重范围是「同一知识库内同 content_hash」 |
-| chunks | id 当前是 ORM 默认 uuid4（deterministic_id 已有函数，indexer 未使用），重放幂等目前靠下面的唯一约束；确定性 id 第 2 步实现（红线 11）；**分 `kind ∈ parent/child`**，`UNIQUE(doc_id, kind, seq)`，子块用 `parent_seq` 指向父块；`content_seg` 由 `content` 派生（监听器，内容不变不重算）；`tsv` 是生成列，**只对 child 生成**，父块恒为空；`chunk_type ∈ text/table/image_ref`；向量本体在 Chroma，collection = `rag_{model_ver}`，id = chunks.id |
+| chunks | `id` 确定性：`deterministic_uuid(doc_id, kind, text_offset 起点, content)`，由 `text_chunker` 赋值（红线 11）；内容或位置变了 id 就变，所以更新必须走重建；**分 `kind ∈ parent/child`**，`UNIQUE(doc_id, kind, seq)`，子块用 `parent_seq` 指向父块；`content_seg` 由 `content` 派生（监听器，内容不变不重算）；`tsv` 是生成列，**只对 child 生成**，父块恒为空；`chunk_type ∈ text/table/image_ref`；向量本体在 Chroma，collection = `rag_{model_ver}`，id = chunks.id |
 | sessions | `user_id` 删用户置空不删会话 |
 | turns | `UNIQUE(session_id, seq)`；`route` 用 `TurnRoute ∈ rag/structured/agent/chitchat/clarify`，**这是意图层的值**，检索层的 semantic/precise/hybrid 不存这里；`degraded JSONB{items}`、`citations JSONB`；`answer` 为空表示未完成 |
-| tool_calls | 一行一次工具调用；**审计用，不用于恢复**；删 turn 级联删 |
+| tool_calls | 一行一次工具调用；`status ∈ running/ok/failed/skipped`；**审计用，不用于恢复**；删 turn 级联删。同一 turn 内 `seq` 唯一目前没有库端约束，第 2 步迁移补 `UNIQUE(turn_id, seq)` |
 | traces | `turn_id` 删 turn 置空（保留 trace）；`trace_id` 贯穿一次请求；保留 `trace_retention_days`（默认 30） |
 | schema_registry | 登记的是**业务库表**：`table_name + dsn_alias`（引用业务库 DSN 别名）+ `owner_dept`（部门级权限）+ `columns`；`UNIQUE(tenant_id, table_name, dsn_alias)`；`enabled` 开关。**不是**文档里抽取的表 |
 | audit_logs | `user_id` 删用户置空；`action` 如 login/upload/delete/query；**审批动作（approve/deny）必须落这里** |
@@ -612,7 +612,7 @@ uploading → parsing → indexing → indexed
 | 步 | 代码改动 | 对应章节 |
 |---|---|---|
 | 1 | `pyproject` 加 `langchain-openai`（只设下界）；`models.yaml` 的 `llm` 拆 `light/strong`；factory 增 `get_llm(role)` / `get_chat_model(role)`；`settings` 增 `agent` 段、`retrieval.enable_grader`（默认关）、`tools.acl` | §2.2、§2.5、§3.5.3 |
-| 1 | 清理 `constants.py` 的占位枚举：`DocStatus.DELETED`（表里没有 deleted 状态）、`TurnStatus` 保留并补 `WAITING_USER`，第 2 步作为 `turns.status` 列的枚举迁入 models；`Route` 混装检索层与意图层的值，改名为检索层专用 | §3.3 |
-| 2 | 迁移：`turns` 增 `status/prompt_ver/feedback/stop_reason`；删 `agent_tasks` 表与 `turns.agent_task_id`；建 `memories` | §3.3、D3 |
+| 1 | 清理 `constants.py` 的占位枚举：`DocStatus.DELETED`（表里没有 deleted 状态，删掉）；`TurnStatus` 保留并补 `WAITING_USER`，第 2 步作为 `turns.status` 列的枚举迁入 models；`Route` 混装检索层与意图层的值，改名为检索层专用；确认无引用后删除 `constants.deterministic_id`（未被使用的 sha1 版，与 `core/utils/ids.deterministic_uuid` 重复） | §3.3 |
+| 2 | 迁移：`turns` 增 `status/prompt_ver/feedback/stop_reason`；删 `agent_tasks` 表与 `turns.agent_task_id`；建 `memories`；`tool_calls` 加 `UNIQUE(turn_id, seq)` | §3.3、D3 |
 | 3 | `core/agent/` 状态图与节点；`core/mcp/tool_registry`；`services/chat.py` 的 `_search_query` 下沉到 `knowledge_search`，`run_turn` 改为跑图 + 事件翻译；`SSEEvent` 增四个事件 | §3.5 |
-| 4 | LLM 并发闸；`/approve`、`/feedback` 接口；OTel exporter；`audit_logs` 记审批 | §3.5.5、§3.2、附录 A |
+| 4 | LLM 并发闸；`/approve`、`/feedback` 接口；OTel exporter；`audit_logs` 记审批；维护模式接口 | §3.5.5、§3.2、附录 A |
