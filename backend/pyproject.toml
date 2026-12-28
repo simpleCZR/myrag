@@ -23,6 +23,8 @@ dependencies = [
     "structlog>=24.1",
     # --- Agent 图编排：只用 langgraph + langchain-core + provider 包（§2.2）---
     "langgraph>=1.0",
+    "langgraph-checkpoint-postgres>=2.0",   # AsyncPostgresSaver: cross-request HITL state (3d-4b)
+    "psycopg[binary]>=3.2",               # psycopg 3 ships no libpq on Windows; binary wheel required
     "langchain-core>=0.3",
     # 只允许在 core/models/providers/ 内 import（红线 23）
     "langchain-openai>=0.2",
