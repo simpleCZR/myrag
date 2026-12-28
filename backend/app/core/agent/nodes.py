@@ -21,6 +21,7 @@ from app.core.models import factory
 logger = logging.getLogger(__name__)
 
 ARGS_MASK_CHARS = 200          # args_masked：每个参数截到这个长度，审计够用，不落全文
+STEP_RESULT_CHARS = 400      # step.result：工具输出截断给 tool_calls.result 用
 FINALIZE_INSTRUCTION = "步数已用完。请根据已有信息直接作答，不要再调用工具；信息不足就明说。"
 ANSWER_INSTRUCTION = "请基于以上工具结果给出最终回答，并引用出处。"
 RAG_TOOLS = frozenset({"knowledge_search", "list_knowledge_bases"})   # 只读检索类：route 记 rag
@@ -139,7 +140,9 @@ async def tool_node(state: AgentState, config: RunnableConfig) -> dict:
         if pending is not None:
             return {"pending_approval": pending, "steps": steps, "stop_reason": StopReason.interrupted}
         if call_id in index:
-            steps[index[call_id]] = {**steps[index[call_id]], "status": status}
+            steps[index[call_id]] = {**steps[index[call_id]], "status": status,
+                               "result": content[:STEP_RESULT_CHARS] if status == ToolCallStatus.ok else None,
+                               "error": content if status == ToolCallStatus.failed else None}
         results.append(ToolMessage(content=str(content), tool_call_id=call_id, name=name))
     return {"messages": results, "steps": steps}
 
