@@ -1,0 +1,155 @@
+"""图节点（§3.5.1，9-1..9-5）：session → agent ⇄ tools → finalize。
+节点只返回自己改的键：messages 有 add_messages reducer，返回增量；steps 等无 reducer 的键必须返回全量（§3.5.2）。
+答案 = 最后一条 AIMessage.content（反问时是问题本身）。工具只来自 core/mcp/tool_registry，节点不认识具体工具（§3.5.4）。
+token 流由 LangGraph 的 messages 流模式捕获，3d-4 的翻译器只转发作答步。"""
+from __future__ import annotations
+
+import asyncio
+import logging
+
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.runnables import RunnableConfig
+
+from app.core.agent.prompts import load_prompt
+from app.core.agent.state import AgentState
+from app.core.config.settings import get_settings
+from app.core.db.models import StopReason, ToolCallStatus, TurnRoute
+from app.core.mcp import tool_registry as registry
+from app.core.mcp.builtin import AskUserRequested
+from app.core.models import factory
+
+logger = logging.getLogger(__name__)
+
+ARGS_MASK_CHARS = 200          # args_masked：每个参数截到这个长度，审计够用，不落全文
+FINALIZE_INSTRUCTION = "步数已用完。请根据已有信息直接作答，不要再调用工具；信息不足就明说。"
+ANSWER_INSTRUCTION = "请基于以上工具结果给出最终回答，并引用出处。"
+RAG_TOOLS = frozenset({"knowledge_search", "list_knowledge_bases"})   # 只读检索类：route 记 rag
+STRUCTURED_TOOLS: frozenset[str] = frozenset()                          # Text2SQL / 表格工具登记时加名字
+
+
+class ModelUnavailable(RuntimeError):
+    """决策/作答模型未配置：没有降级路径。3d-4 按 error(50004) + stop_reason=failed 处理。"""
+
+
+def _mask_args(args: dict) -> dict:
+    out: dict = {}
+    for key, value in args.items():
+        text = value if isinstance(value, str) else repr(value)
+        out[key] = text if len(text) <= ARGS_MASK_CHARS else text[:ARGS_MASK_CHARS] + "…"
+    return out
+
+
+def _usage(ai: AIMessage, state: AgentState) -> dict:
+    """token 用量累加；模型不给 usage_metadata 时按 0 记，3d-4 落库前再估算。"""
+    usage = ai.usage_metadata or {}
+    return {"token_in": state.get("token_in", 0) + (usage.get("input_tokens") or 0),
+            "token_out": state.get("token_out", 0) + (usage.get("output_tokens") or 0)}
+
+
+def route_for(tool_names) -> str:
+    """route 由本轮实际调用的工具决定（§3.5.1），优先级 structured > agent > rag；没调工具记 chitchat。"""
+    names = set(tool_names)
+    if names & STRUCTURED_TOOLS:
+        return TurnRoute.structured
+    if names - RAG_TOOLS:
+        return TurnRoute.agent
+    if names & RAG_TOOLS:
+        return TurnRoute.rag
+    return TurnRoute.chitchat
+
+
+def _model(role: str):
+    model = factory.get_chat_model(role)
+    if model is None:
+        raise ModelUnavailable(f"llm role {role!r} not configured")
+    return model
+
+
+def session_node(state: AgentState) -> dict:
+    """入口：系统提示词版本写进 prompt_ver；首轮 messages 为空时铺 [system, history…, query]，有则不动。"""
+    text, version = load_prompt("agent_system")
+    if state.get("messages"):
+        return {"prompt_ver": version}
+    messages = [SystemMessage(content=text)]
+    for q, a in state.get("history", ()):
+        messages += [HumanMessage(content=q), AIMessage(content=a)]
+    messages.append(HumanMessage(content=state["query"]))
+    return {"messages": messages, "prompt_ver": version}
+
+
+async def agent_node(state: AgentState, config: RunnableConfig) -> dict:
+    """一步决策：决策模型（decision_model）+ 当前角色可见的工具（config.configurable.role）。
+    不调工具 = 收尾（final）：用过工具且 answer_model 不同时，由 answer_model 出最终回答。调工具 = 记一步 running。"""
+    cfg = get_settings().agent
+    role = (config.get("configurable") or {}).get("role", "")
+    steps = list(state.get("steps", ()))
+    tools = registry.tools_for(role)
+    model = _model(cfg.decision_model)
+    bound = model.bind_tools(tools) if tools else model
+    ai = await bound.ainvoke(state["messages"])
+    usage = _usage(ai, state)
+    out: dict = {"messages": [ai], **usage}
+    calls = list(ai.tool_calls or [])
+    if not calls:
+        if steps and cfg.answer_model != cfg.decision_model:
+            answer_model = _model(cfg.answer_model)
+            ai = await answer_model.ainvoke(list(state["messages"]) + [ai, HumanMessage(content=ANSWER_INSTRUCTION)])
+            out = {"messages": out["messages"] + [ai], **_usage(ai, {**state, **usage})}
+        route = route_for(s["name"] for s in steps)
+        logger.info("agent_node final route=%s steps=%d", route, len(steps))
+        out.update(stop_reason=StopReason.final, route=route)
+        return out
+    for call in calls:
+        steps.append({"call_id": call.get("id") or "", "name": call["name"],
+                      "args_masked": _mask_args(call.get("args") or {}), "status": ToolCallStatus.running})
+    out["steps"] = steps
+    return out
+
+
+async def tool_node(state: AgentState, config: RunnableConfig) -> dict:
+    """执行最后一个 AI 消息里的工具调用：只读工具直接跑（单次超时 node_timeout_seconds），写工具绝不在这里执行，
+    只放 pending_approval 交给 approve_node（9-3）。ask_user 抛 AskUserRequested → 本轮结束：final + clarify。
+    失败当文本交回模型改参数重试，不让轮次中断。"""
+    cfg = get_settings().agent
+    last = state["messages"][-1]
+    steps = list(state.get("steps", ()))
+    index = {s["call_id"]: i for i, s in enumerate(steps)}
+    results: list[ToolMessage] = []
+    for call in last.tool_calls or []:
+        name, args, call_id = call["name"], call.get("args") or {}, call.get("id") or ""
+        status, content, pending = ToolCallStatus.ok, "", None
+        try:
+            tool = registry.get(name)
+            if registry.is_write(name):
+                pending = call
+            else:
+                content = await asyncio.wait_for(tool.ainvoke(args, config), cfg.node_timeout_seconds)
+        except AskUserRequested as e:
+            if call_id in index:
+                steps[index[call_id]] = {**steps[index[call_id]], "status": ToolCallStatus.ok}
+            return {"messages": [AIMessage(content=e.question)], "steps": steps,
+                    "stop_reason": StopReason.final, "route": TurnRoute.clarify}
+        except KeyError:
+            status, content = ToolCallStatus.failed, f"未知工具: {name}"
+        except asyncio.TimeoutError:
+            status, content = ToolCallStatus.failed, f"工具 {name} 超过 {cfg.node_timeout_seconds} 秒未返回。请换一种方式，或基于已有信息作答。"
+        except Exception as e:  # noqa: BLE001 —— 工具失败当文本交回模型，不让轮次中断
+            status, content = ToolCallStatus.failed, f"工具 {name} 执行失败: {type(e).__name__}: {e}"
+            logger.warning("tool failed name=%s turn=%s: %s", name, state.get("turn_id"), e)
+        if pending is not None:
+            return {"pending_approval": pending, "steps": steps, "stop_reason": StopReason.interrupted}
+        if call_id in index:
+            steps[index[call_id]] = {**steps[index[call_id]], "status": status}
+        results.append(ToolMessage(content=str(content), tool_call_id=call_id, name=name))
+    return {"messages": results, "steps": steps}
+
+
+async def finalize_node(state: AgentState) -> dict:
+    """步数触顶（§3.5.3）：去掉工具，用 answer_model（缺则决策模型）强制作答。forced 不是错误、不记 degraded。"""
+    cfg = get_settings().agent
+    model = factory.get_chat_model(cfg.answer_model) or factory.get_chat_model(cfg.decision_model)
+    if model is None:
+        raise ModelUnavailable("no llm for finalize")
+    ai = await model.ainvoke(list(state["messages"]) + [HumanMessage(content=FINALIZE_INSTRUCTION)])
+    route = route_for(s["name"] for s in state.get("steps", ()))
+    return {"messages": [ai], **_usage(ai, state), "stop_reason": StopReason.forced, "route": route}
