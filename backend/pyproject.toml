@@ -13,9 +13,6 @@ dependencies = [
     "pydantic>=2.8",
     "pydantic-settings>=2.4",
     "python-multipart>=0.0.9",
-    "PyJWT>=2.8",
-    "bcrypt>=4.0",
-    "chromadb>=1.5,<2",   # embedded 向量库；single_laptop.yaml 主形态的实际依赖
     "PyYAML>=6.0",
     # --- 步骤2起使用（想先瘦身可暂时注释） ---
     "asyncpg>=0.29",
@@ -24,10 +21,11 @@ dependencies = [
     "jieba>=0.42",
     "tenacity>=8.3",
     "structlog>=24.1",
-    "httpx>=0.27",          # 模型 provider 走 OpenAI 兼容 HTTP 接口
-    # --- Agent 图编排，步骤 5.5 起使用 ---
-    "langgraph>=0.2",
+    # --- Agent 图编排：只用 langgraph + langchain-core + provider 包（§2.2）---
+    "langgraph>=1.0",
     "langchain-core>=0.3",
+    # 只允许在 core/models/providers/ 内 import（红线 23）
+    "langchain-openai>=0.2",
 ]
 
 [project.optional-dependencies]

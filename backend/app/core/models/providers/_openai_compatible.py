@@ -58,3 +58,16 @@ class OpenAICompatibleLLM:
 
     async def aclose(self) -> None:
         await self._client.aclose()
+
+
+def build_chat_model(config: dict, base_url: str):
+    """LangGraph 用的 LangChain 聊天模型，与 OpenAICompatibleLLM 读同一份配置（§2.5）。
+    厂商类只在本目录内 import（红线 23）；工具调用由 LangGraph 侧 bind_tools 完成。
+    max_retries=0：重试归降级链管，不和 SDK 的重试叠乘。"""
+    from langchain_openai import ChatOpenAI
+
+    env_name = config.get("api_key_env")
+    api_key = os.environ.get(env_name) if env_name else None
+    return ChatOpenAI(model=config["model"], api_key=api_key or "not-set",
+                      base_url=config.get("base_url", base_url),
+                      timeout=float(config.get("timeout", 60.0)), max_retries=0)

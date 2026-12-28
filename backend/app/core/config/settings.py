@@ -91,6 +91,7 @@ class RetrievalConfig(BaseModel):
     rerank_pool: int = Field(30, ge=1)           # 送进 reranker 的候选上限（控成本）
     final_top_k: int = Field(8, ge=1)            # 最终返回条数
     enable_rerank: bool = True                    # 默认开 rerank；请求级可覆盖
+    enable_grader: bool = False # 检索纠错（1-10）：多一次模型调用，评测证明收益再开
     fts_lang_config: str = "simple"               # 必须与建 FTS 索引的 to_tsvector 配置一致
     fts_segmenter: Literal["jieba", "none"] = "jieba"     # "none" = 不分词，查询走 websearch_to_tsquery
 
@@ -99,6 +100,23 @@ class UploadConfig(BaseModel):
     max_mb: int = Field(20, ge=1)
     allowed_exts: tuple[str, ...] = (".txt", ".md", ".markdown", ".text")
 
+class AgentHITLConfig(BaseModel):
+    """人在回路（9-3，红线 27）。enabled=False 时写类工具一律按拒绝处理，不放行。"""
+    enabled: bool = True
+    timeout_seconds: int = 300 # 等待批准的上限，超时按拒绝
+
+class AgentConfig(BaseModel):
+    """Agent 运行参数（§3.5.3，红线 26）。四道循环边界至少一道生效，触顶强制收尾。"""
+    max_steps: int = Field(5, ge=1) # 一次工具往返计 1 步
+    node_timeout_seconds: int = 30 # 单节点超时
+    turn_timeout_seconds: int = 120 # 一轮的墙钟上限
+    llm_max_concurrency: int = Field(4, ge=1) # LLM 并发闸（§2.5.2）
+    checkpoint_retention_days: int = 7 # 已结束轮次的 checkpoint 保留期
+    hitl: AgentHITLConfig = AgentHITLConfig()
+
+class ToolsConfig(BaseModel):
+    """工具权限矩阵（§3.5.4）：工具名 → 允许角色；没登记的工具对所有登录用户开放。"""
+    acl: dict[str, list[str]] = Field(default_factory=dict)
 
 class Settings(BaseModel):
     profile: str = "single_laptop"
@@ -118,6 +136,8 @@ class Settings(BaseModel):
     gpu: GPUConfig = GPUConfig()
     runtime: RuntimeProfile = RuntimeProfile()
     degrade: DegradeMatrix = DegradeMatrix()
+    agent: AgentConfig = AgentConfig()
+    tools: ToolsConfig = ToolsConfig()
     retrieval: RetrievalConfig = RetrievalConfig()
     raw: dict[str, Any] = Field(default_factory=dict, exclude=True)
 
