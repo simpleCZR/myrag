@@ -6,6 +6,7 @@ start_turn 建会话、取历史、占一轮号；build_retriever 按配置装�
 from __future__ import annotations
 
 import asyncio
+import sys
 import logging
 import time
 import uuid
@@ -19,7 +20,7 @@ from app.core.config.constants import ErrorCode, SSEEvent
 from app.core.db.models import TurnRoute
 from app.core.config.settings import get_settings
 from app.core.db import session_scope
-from app.core.db.models import ChatSession, Trace, Turn
+from app.core.db.models import ChatSession, Trace, Turn, TurnStatus
 from app.core.models import factory
 from app.core.rag.embedders.service import TextEmbeddingService
 
@@ -148,11 +149,13 @@ async def _search_query(query: str, history: Sequence[tuple[str, str]], llm) -> 
 
 
 async def _persist(tenant_id: str, plan: TurnPlan, *, answer: str, route: str, degraded: list[str],
-                   citations: list[dict], spans: list[tuple[str, dict]]) -> None:
+                   citations: list[dict], spans: list[tuple[str, dict]],
+    status: TurnStatus, stop_reason: str) -> None:
     async with session_scope(tenant_id) as session:
         await session.execute(
             update(Turn).where(Turn.id == plan.turn_id)
-            .values(answer=answer, route=route, degraded={"items": degraded}, citations=citations)
+            .values(answer=answer, route=route, degraded={"items": degraded}, citations=citations, status=status, stop_reason=stop_reason,
+                finished_at=func.now())
             .execution_options(synchronize_session=False))
         for name, data in spans:
             session.add(Trace(turn_id=plan.turn_id, trace_id=plan.trace_id,
@@ -169,6 +172,8 @@ async def run_turn(plan: TurnPlan, *, tenant_id: str, query: str, kb_id: uuid.UU
     degraded: list[str] = []
     spans: list[tuple[str, dict]] = []
     usage = None
+    status: TurnStatus | None = None
+    stop_reason: str | None = None
     route = TurnRoute.rag if kb_id is not None else TurnRoute.chitchat
     try:
         hits: list[SearchHit] = []
@@ -193,6 +198,7 @@ async def run_turn(plan: TurnPlan, *, tenant_id: str, query: str, kb_id: uuid.UU
                 yield _event(SSEEvent.TURN_END, {"turn_id": str(plan.turn_id),
                                                   "session_id": str(plan.session_id),
                                                   "token_in": 0, "token_out": 0})
+                status, stop_reason = TurnStatus.completed, "final"
                 return
             spans.append(_span("retrieve", started, hits=len(hits), rewritten=search_query != query,
                                degraded=list(degraded)))
@@ -225,9 +231,17 @@ async def run_turn(plan: TurnPlan, *, tenant_id: str, query: str, kb_id: uuid.UU
         token_in = (usage or {}).get("prompt_tokens") or token_in
         token_out = (usage or {}).get("completion_tokens") or _estimate("".join(answer))
         spans.append(_span("generate", started, tokens_in=token_in, tokens_out=token_out))
+        status, stop_reason = TurnStatus.completed, "final"
         yield _event(SSEEvent.TURN_END, {"turn_id": str(plan.turn_id), "session_id": str(plan.session_id),
                                         "token_in": token_in, "token_out": token_out})
     finally:
+        if status is None:  # abnormal exit: client gone / cancelled -> cancelled, else failed
+            exc = sys.exc_info()[0]
+            status, stop_reason = (
+                (TurnStatus.cancelled, "cancelled")
+                    if exc in (GeneratorExit, asyncio.CancelledError, KeyboardInterrupt)
+                    else (TurnStatus.failed, "failed")
+            )
         # shield：客户端中途断开时也要把已生成的部分存下来
-        await asyncio.shield(_persist(tenant_id, plan, answer="".join(answer), route=route,
+        await asyncio.shield(_persist(tenant_id, plan, answer="".join(answer), status=status, stop_reason=stop_reason, route=route,
                                       degraded=degraded, citations=citations, spans=spans))

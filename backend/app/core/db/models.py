@@ -53,11 +53,18 @@ class ToolCallStatus(str, enum.Enum):
     skipped = "skipped"
 
 
-class AgentTaskStatus(str, enum.Enum):
-    planning = "planning"
+class TurnStatus(str, enum.Enum):
     running = "running"
-    waiting_user = "waiting_user"   # 需用户确认/补参，挂起可跨会话恢复
-    done = "done"
+    waiting_user = "waiting_user" # 人在回路：等人批准写工具（9-3）；超时回 running 并记拒绝
+    completed = "completed"
+    failed = "failed"
+    cancelled = "cancelled"
+
+
+class StopReason(str, enum.Enum):
+    final = "final" # 模型自己收尾
+    forced = "forced" # 触顶强制收尾，不是故障、不记 degraded
+    interrupted = "interrupted" # 写工具等人批准，轮次挂起
     failed = "failed"
     cancelled = "cancelled"
 
@@ -179,7 +186,6 @@ class ChatSession(Base):
     __table_args__ = (_tenant_not_empty(),)
 
     turns = relationship("Turn", back_populates="session", lazy="raise")
-    agent_tasks = relationship("AgentTask", back_populates="session", lazy="raise")
 
 
 # ───────────────────────── 6. turns ─────────────────────────
@@ -189,20 +195,23 @@ class Turn(Base):
     tenant_id: Mapped[str] = mapped_column(String(64), index=True)
     session_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("sessions.id", ondelete="CASCADE"), index=True)
-    agent_task_id: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey("agent_tasks.id", ondelete="SET NULL"), index=True)  # 1-3 任务挂接，删任务留历史
     seq: Mapped[int] = mapped_column(Integer)                    # 会话内轮次序号
     question: Mapped[str] = mapped_column(Text)
     answer: Mapped[str] = mapped_column(Text, default="")
     route: Mapped[TurnRoute | None] = mapped_column(Enum(TurnRoute, name="turn_route"))
+    status: Mapped[TurnStatus] = mapped_column(
+        Enum(TurnStatus, name="turn_status"), default=TurnStatus.running)
+    prompt_ver: Mapped[str | None] = mapped_column(String(64)) # 当轮提示词版本（红线 29）
+    feedback: Mapped[dict | None] = mapped_column(JSONB) # {rating: up|down, comment?}（10-1）
+    stop_reason: Mapped[StopReason | None] = mapped_column(Enum(StopReason, name="turn_stop_reason"))
+    finished_at: Mapped[datetime | None]
     degraded: Mapped[dict] = mapped_column(JSONB, default=dict)  # 本轮实际降级项（回放用）
-    citations: Mapped[list] = mapped_column(JSONB, default=list) # [{chunk_id, doc_id, page_no}]
+    citations: Mapped[list] = mapped_column(JSONB, default=list) # [{chunk_id, doc_id, page, section?}]
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     __table_args__ = (UniqueConstraint("session_id", "seq"), _tenant_not_empty())
 
     session = relationship("ChatSession", back_populates="turns", lazy="raise")
-    agent_task = relationship("AgentTask", back_populates="turns", lazy="raise")
     tool_calls = relationship("ToolCall", back_populates="turn", lazy="raise")
 
 
@@ -222,38 +231,50 @@ class ToolCall(Base):
     error_msg: Mapped[str] = mapped_column(Text, default="")
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    __table_args__ = (_tenant_not_empty(),)
+    __table_args__ = (UniqueConstraint("turn_id", "seq"), _tenant_not_empty())
 
     turn = relationship("Turn", back_populates="tool_calls", lazy="raise")
 
 
-# ──────────────── 7.x agent_tasks（★新增） ───────────────────
-class AgentTask(Base):
-    """1-3 Agent 执行任务：跨 turn 的追踪维度。
-    一个任务可跨越多个 turn / 多个 session（用户隔天说"继续"仍能接上）；
-    每轮 turn 产生一次 step 推进，step 明细记在 tool_calls（经 turn_id 关联）；
-    恢复锚点 = tenant 内 status IN (running, waiting_user) 按 updated_at 倒序。"""
-    __tablename__ = "agent_tasks"
+class MemoryScope(str, enum.Enum):
+    user = "user" # 跟人走，跨会话
+    session = "session" # 跟会话走
+    kb = "kb" # 跟知识库走
+
+
+class MemoryKind(str, enum.Enum):
+    fact = "fact"
+    preference = "preference"
+    summary = "summary"
+
+
+def _scope_columns_consistent() -> CheckConstraint:
+    """scope 决定哪一列非空；与迁移 e7c3a91b5d24 的库端约束同名。"""
+    return CheckConstraint(
+        "(scope = 'user' AND session_id IS NULL AND kb_id IS NULL) OR "
+        "(scope = 'session' AND session_id IS NOT NULL AND kb_id IS NULL) OR "
+        "(scope = 'kb' AND session_id IS NULL AND kb_id IS NOT NULL)",
+        name=conv("chk_memories_scope"))
+
+
+class Memory(Base):
+    """长期记忆（6-5，D7）：自建表、受 RLS，不用 LangGraph BaseStore。
+    session_node 按 user 召回，memory_node 抽取新事实；读写排在阶段 4。"""
+    __tablename__ = "memories"
+
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
     tenant_id: Mapped[str] = mapped_column(String(64), index=True)
-    session_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("sessions.id", ondelete="CASCADE"), index=True)   # 创建任务的会话
-    goal: Mapped[str] = mapped_column(Text)                          # 用户目标原话
-    plan: Mapped[list] = mapped_column(JSONB, default=list)          # [{step_no, desc, tool, status}]
-    status: Mapped[AgentTaskStatus] = mapped_column(
-        Enum(AgentTaskStatus, name="agent_task_status"),
-        default=AgentTaskStatus.planning)
-    step_cursor: Mapped[int] = mapped_column(Integer, default=0)     # 当前推进到第几步
-    context: Mapped[dict] = mapped_column(JSONB, default=dict)       # 跨轮记忆（变量、中间产物）
-    result: Mapped[dict | None] = mapped_column(JSONB)
-    error_msg: Mapped[str] = mapped_column(Text, default="")
+    scope: Mapped[MemoryScope] = mapped_column(Enum(MemoryScope, name="memory_scope"))
+    kind: Mapped[MemoryKind] = mapped_column(Enum(MemoryKind, name="memory_kind"))
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    session_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("sessions.id", ondelete="CASCADE"))
+    kb_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("knowledge_bases.id", ondelete="CASCADE"))
+    source_turn_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("turns.id", ondelete="SET NULL"), index=True) # 删轮保留记忆，只是失去出处
+    content: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
-    __table_args__ = (_tenant_not_empty(),)
 
-    session = relationship("ChatSession", back_populates="agent_tasks", lazy="raise")
-    turns = relationship("Turn", back_populates="agent_task", lazy="raise")
+    __table_args__ = (_scope_columns_consistent(), _tenant_not_empty())
 
 
 # ───────────────────────── 8. traces ────────────────────────

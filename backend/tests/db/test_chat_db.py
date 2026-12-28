@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from app.api.errors import install_error_handlers
 from app.api.middleware.tenant import TenantContextMiddleware
 from app.api.routes import chat as chat_routes
+from app.core.services.chat import run_turn, start_turn
 from app.api.security import Principal, issue_token
 from app.core.config.settings import get_settings
 from app.core.db import dispose_engine, init_engine
@@ -95,3 +96,36 @@ async def test_other_tenant_session_is_40401(client):
     session_id = (await _ask(client, "第一问")).json()["data"]["session_id"]
     r = await _ask(client, "接着说", session_id, tenant=OTHER)
     assert r.status_code == 404 and r.json()["code"] == 40401
+
+
+
+async def test_completed_turn_has_status_and_finished_at(client):
+    data = (await _ask(client, "status-check")).json()["data"]
+    row = (await _rows(
+        "select status, stop_reason, finished_at from turns where id = :t",
+        t=data["turn_id"],
+    ))[0]
+    assert (row.status, row.stop_reason) == ("completed", "final")
+    assert row.finished_at is not None
+
+async def test_client_disconnect_persists_cancelled():
+    """客户端中途断开：在 turn_end 之前关掉事件流，轮次记 cancelled / "cancelled" 并落 finished_at。"""
+    await _cleanup()
+    init_engine()
+    try:
+        plan = await start_turn(TENANT, user_id=None, session_id=None, query="断开测试")
+        gen = run_turn(plan, tenant_id=TENANT, query="断开测试", kb_id=None, retriever=None, llm=EchoLLM())
+        seen = False
+        async for ev in gen:  # 拉到第一个 token 就停：生成还没结束，turn_end 没发
+            if ev["event"] == "token":
+                seen = True
+                break
+        assert seen, "没等到 token 事件"
+        await gen.aclose()  # 在 yield 处抛 GeneratorExit，等价于客户端断开
+        row = (await _rows("select status, stop_reason, finished_at from turns where tenant_id = :t", t=TENANT))[0]
+        assert (row.status, row.stop_reason) == ("cancelled", "cancelled")
+        assert row.finished_at is not None
+    finally:
+        clear_tenant()
+        await dispose_engine()
+        await _cleanup()
