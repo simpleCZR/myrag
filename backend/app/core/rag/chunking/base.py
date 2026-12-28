@@ -1,6 +1,7 @@
 """切分数据结构。尺寸单位为字符（中文≈1 token/字），默认值来自 §3.4.2：子 256 / 父 1024。"""
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 import uuid
 
@@ -28,3 +29,19 @@ class ChunkConfig:
     child_size: int = 256
     child_overlap: int = 0                  # 子块字符重叠；对齐到句边界
     block_sep: str = "\n\n"
+
+
+# ─────────────── 标题路径的两种文本形态 ───────────────
+HEADER_SEP = " > "                 # 存进 metadata、给人和模型看的形态
+
+def format_header(header_path: Sequence[str]) -> str:
+    """元组 → '员工手册 > 年假'。空元素丢掉，全空返回空串（Chroma metadata 要标量，用空串不用 None）。"""
+    return HEADER_SEP.join(h for h in header_path if h)
+
+def index_text(header: Sequence[str] | str, content: str) -> str:
+    """进向量索引、给 reranker 看的文本：标题路径一行，正文一行。
+
+    header 接受元组（来自 Chunk）或已格式化的字符串（来自 metadata）。没有标题就原样返回 content，
+    所以旧数据、无标题文档的向量文本不变。全文索引不用它，见 models._sync_seg。"""
+    head = header.strip() if isinstance(header, str) else format_header(header)
+    return f"{head}\n{content}" if head else content

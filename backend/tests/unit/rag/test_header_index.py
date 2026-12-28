@@ -1,4 +1,5 @@
-"""标题路径贯通：切分 → 写入 metadata → 分词派生 → reranker / 提示词看到同一形态。不连库。"""
+"""标题路径贯通：切分 → 写入 metadata → 分词派生（标题 A / 正文 B）→ reranker / 提示词。不连库。"""
+from app.core.db.models import Chunk, _sync_seg
 from app.core.rag.chunking import TextChunker
 from app.core.rag.chunking.base import format_header, index_text
 from app.core.rag.embedders.writes import build_chunk_writes
@@ -6,7 +7,6 @@ from app.core.rag.loaders.plain_text import TextLoader
 from app.core.rag.prompt_assembler import build_messages, fallback_answer
 from app.core.rag.retriever import SearchHit, apply_rerank
 from app.core.rag.segment import segment
-from app.core.db.models import Chunk, _sync_content_seg
 
 # ─────────────── 形态 ───────────────
 def test_index_text_puts_header_on_its_own_line():
@@ -41,28 +41,26 @@ async def test_embedded_text_carries_header_for_vector_search():
     assert index_text(writes[0].metadata["header_path"], writes[0].content).count("年假") == 1
 
 # ─────────────── 分词派生 ───────────────
-def test_content_seg_includes_header_terms():
-    """不依赖 jieba 的具体切法：分词结果 = 标题分词 ∪ 正文分词。"""
+def test_segments_split_header_and_body():
+    """标题进 header_seg，正文进 content_seg，两列分开 tsv 才能分别标 A / B。"""
     row = Chunk(content="由直属主管审批", metadata_={"header_path": "员工手册 > 年假"})
-    _sync_content_seg(row, True)
-    tokens = set(row.content_seg.split())
-    assert tokens == set(segment("员工手册 > 年假")) | set(segment("由直属主管审批"))
-    assert set(segment("年假")) <= tokens                                    # 标题词确实进去了
-    assert "员工手册 > 年假" not in row.content_seg                          # 路径字符串本身不进索引
-
-def test_content_seg_without_header_is_just_content():
-    row = Chunk(content="由直属主管审批", metadata_={})
-    _sync_content_seg(row, True)
+    _sync_seg(row, True)
+    assert set(row.header_seg.split()) == set(segment("员工手册 > 年假"))
     assert set(row.content_seg.split()) == set(segment("由直属主管审批"))
 
-def test_content_seg_recomputed_when_only_header_changes():
-    """只改 metadata 不改 content 也要重算：这是监听器从只盯 content 改成盯两者的原因。"""
+def test_segments_without_header():
+    row = Chunk(content="由直属主管审批", metadata_={})
+    _sync_seg(row, True)
+    assert row.header_seg is None                               # 没标题是 NULL，coalesce 成空串
+    assert set(row.content_seg.split()) == set(segment("由直属主管审批"))
+
+def test_segments_recomputed_when_only_header_changes():
+    """只改 metadata 不改 content 也要重算：监听器从只盯 content 改成盯两者的原因。"""
     row = Chunk(content="由直属主管审批", metadata_={"header_path": "员工手册 > 年假"})
-    _sync_content_seg(row, True)
-    with_header = row.content_seg
+    _sync_seg(row, True)
     row.metadata_ = {}
-    _sync_content_seg(row, False)                 # 更新路径：历史里 metadata_ 有变化，必须重算
-    assert row.content_seg != with_header
+    _sync_seg(row, False)                    # 更新路径：历史里 metadata_ 有变化，必须重算
+    assert row.header_seg is None
     assert set(row.content_seg.split()) == set(segment("由直属主管审批"))
 
 # ─────────────── reranker / 提示词 ───────────────

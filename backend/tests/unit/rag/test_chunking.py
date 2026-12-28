@@ -135,3 +135,21 @@ def test_blocks_without_headings_form_one_section():
         [{"type": "text", "text": "第一段。", "page_no": 1}, {"type": "text", "text": "第二段。", "page_no": 1}])
     assert all(p.header_path == () for p in parents)
     assert all(c.header_path == () for c in children)
+
+def test_heading_only_section_keeps_parent_but_has_no_children():
+    """文档标题和分组标题：父块照常生成保住全文覆盖，但没有可检索的正文就不出子块。"""
+    bl = [heading("员工手册"), heading("第一章 考勤", 2), {"type": "paragraph", "text": "打卡时间为九点。", "page_no": 1}]
+    parents, children = TextChunker(ChunkConfig(parent_size=40, child_size=50)).split(bl)
+    assert [p.header_path for p in parents] == [("员工手册",), ("员工手册", "第一章 考勤")]
+    assert [p.content for p in parents] == ["员工手册", "第一章 考勤\n\n打卡时间为九点。"]
+    assert [(c.content, c.header_path) for c in children] == [("打卡时间为九点。", ("员工手册", "第一章 考勤"))]
+
+
+def test_children_are_pure_body_in_document_coordinates():
+    """标题原文不进子块；子块偏移仍然指向全文，`full[s:e] == content` 成立。"""
+    bl = [heading("年假"), {"type": "paragraph", "text": "年假十五天。", "page_no": 1},
+          heading("病假", 2), {"type": "paragraph", "text": "病假要交证明。", "page_no": 1}]
+    parents, children = TextChunker(ChunkConfig(parent_size=40, child_size=50)).split(bl)
+    assert [c.content for c in children] == ["年假十五天。", "病假要交证明。"]
+    full = document_text(bl)
+    assert all(full[s:e] == c.content for c in children for s, e in [c.text_offset])

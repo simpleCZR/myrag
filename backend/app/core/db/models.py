@@ -139,13 +139,18 @@ class Chunk(Base):
     metadata_: Mapped[dict] = mapped_column("metadata", JSONB, default=dict)  # header_path、placeholders 等
     # 向量本体在 chroma：collection = rag_{model_ver}，id = chunks.id，过滤靠 documents.kb_id
     vector_id: Mapped[str | None] = mapped_column(String(128), index=True)
-    # 全文检索（jieba 预分词）：content_seg 由 before_insert/before_update 监听器从 content 派生，
-    # tsv 是 PG 生成列；父块恒为空向量。仅 fts.py 的裸 SQL 读它
+    # 全文检索（jieba 预分词）。header_seg 来自 metadata.header_path，content_seg 来自 content，
+    # 由 before_insert/before_update 监听器派生。tsv 是 PG 生成列：标题词标 A、正文词标 B，
+    # ts_rank_cd 的默认权重 {D 0.1, C 0.2, B 0.4, A 1.0} 下标题词是正文词的 2.5 倍。父块恒为空向量。
+    # 仅 fts.py 的裸 SQL 读它。表达式必须与迁移里的 setweight 表达式一致。
+    header_seg: Mapped[str | None] = mapped_column(Text)
     content_seg: Mapped[str | None] = mapped_column(Text)
     tsv: Mapped[str | None] = mapped_column(
         TSVECTOR,
-        Computed("to_tsvector('simple',"
-                 " CASE WHEN kind = 'child' THEN coalesce(content_seg, '') ELSE '' END)",
+        Computed("CASE WHEN kind = 'child' THEN"
+                 " setweight(to_tsvector('simple', coalesce(header_seg, '')), 'A')"
+                 " || setweight(to_tsvector('simple', coalesce(content_seg, '')), 'B')"
+                 " ELSE '' END",
                  persisted=True),
         deferred=True)
 
@@ -159,8 +164,6 @@ class Chunk(Base):
     )
 
     doc = relationship("Document", back_populates="chunks", lazy="raise")
-
-
 
 
 # ───────────────────────── 5. sessions ──────────────────────
@@ -313,25 +316,25 @@ class Recycle(Base):
     deleted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     __table_args__ = (_tenant_not_empty(),)
 
-def _sync_content_seg(target: Chunk, is_insert: bool) -> None:
-    """content_seg 永远由 content 和标题路径派生（jieba 分词，方案 B）；与行写入同一事务。
+def _sync_seg(target: Chunk, is_insert: bool) -> None:
+    """header_seg / content_seg 由标题路径和正文分别派生（jieba，方案 B）；与行写入同一事务。
 
-    标题路径进索引：问「年假谁批」能命中正文里没有「年假」二字、但属于年假一节的子块。
-    正文或 metadata 任一变化都重算；父块的 tsv 恒为空，算出来也不进索引。"""
+    两列分开是为了加权：tsv 生成列把 header_seg 标 A、content_seg 标 B，标题词在排序里权重更高。
+    正文、metadata（标题路径在里面）任一变化都重算；父块的 tsv 恒为空，算出来也不进索引。"""
     if not is_insert and not any(get_history(target, attr).has_changes()
                                  for attr in ("content", "metadata_")):
         return                                       # 本次没变，不重算
     from app.core.rag.segment import segment          # 延迟导入：避免 db ↔ rag 的导入环
-    from app.core.rag.chunking.base import index_text
     header = (target.metadata_ or {}).get("header_path") or ""
-    target.content_seg = " ".join(segment(index_text(header, target.content or "")))
+    target.header_seg = " ".join(segment(header)) if header else None
+    target.content_seg = " ".join(segment(target.content or ""))
 
 @event.listens_for(Chunk, "before_insert")
-def _chunk_content_seg_insert(mapper, connection, target: Chunk) -> None:
-    _sync_content_seg(target, True)
+def _chunk_seg_insert(mapper, connection, target: Chunk) -> None:
+    _sync_seg(target, True)
 
 @event.listens_for(Chunk, "before_update")
-def _chunk_content_seg_update(mapper, connection, target: Chunk) -> None:
-    _sync_content_seg(target, False)
+def _chunk_seg_update(mapper, connection, target: Chunk) -> None:
+    _sync_seg(target, False)
 
 
