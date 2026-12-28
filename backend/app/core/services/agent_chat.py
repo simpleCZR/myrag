@@ -1,0 +1,188 @@
+"""Agent 轮次编排（§3.5.1 / §3.5.6 / §3.5.7，3d-4b）：一轮 = 一个 AsyncPostgresSaver + 编译图 + astream。
+
+事件来源：updates → Translator；messages 只取作答步的增量进 token（决策步的内容先缓冲，看到最后一条 AI 消息带
+"tool_calls" 就丢弃）。节点不发 custom 事件，这一路不接。
+落库分工：正常收尾由 memory_node 的 persist_turn 落库，这里不重复；挂起 / 轮墙钟超时 / 不可恢复异常 / 客户端断开时
+memory_node 不跑，由这里落库（asyncio.shield，断开也存）。
+线程 id = {tenant_id}:{session_id}:{turn_id}（§3.5.6），只在这里拼；API 层和节点不接触 saver。"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import sys
+from collections.abc import AsyncIterator
+from datetime import datetime, timedelta, timezone
+
+from langchain_core.messages import AIMessageChunk
+from langgraph.checkpoint.base import BaseCheckpointSaver
+
+from app.core.agent.graph import build_graph
+from app.core.agent.persist import persist_turn
+from app.core.agent.translator import Translator
+from app.core.config.constants import ErrorCode, SSEEvent
+from app.core.config.settings import get_settings
+from app.core.db.models import StopReason
+from app.core.services.chat import TurnPlan
+
+logger = logging.getLogger(__name__)
+
+STREAM_MODES = ["updates", "messages"]      # custom 不接：节点没用 get_stream_writer
+TURN_TIMEOUT = "turn_timeout"               # 墙钟触顶进 degraded_flags 的标签
+
+
+class _WallClock(Exception):
+    """轮墙钟到了。用私有名区分：节点里的 TimeoutError 不是墙钟。"""
+
+
+def thread_id_for(tenant_id: str, session_id, turn_id) -> str:
+    return f"{tenant_id}:{session_id}:{turn_id}"
+
+
+def psycopg_url() -> str:
+    """saver 用应用账号（rag_app）和 psycopg 协议；不碰 migration_url。"""
+    return get_settings().database.url.replace("+asyncpg", "")
+
+
+def _event(name: str, data: dict) -> dict:
+    return {"event": name, "data": data}
+
+
+def _turn_end(plan: TurnPlan, state: dict) -> dict:
+    return _event(SSEEvent.TURN_END, {"turn_id": str(plan.turn_id), "session_id": str(plan.session_id),
+                                      "token_in": state.get("token_in", 0), "token_out": state.get("token_out", 0)})
+
+
+def _expires_at() -> str:
+    seconds = get_settings().agent.hitl.timeout_seconds
+    return (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat()
+
+
+@contextlib.asynccontextmanager
+async def _saver(checkpointer: BaseCheckpointSaver | None) -> AsyncIterator[BaseCheckpointSaver]:
+    if checkpointer is not None:
+        yield checkpointer
+        return
+    from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver     # 延迟导入：单测不装 PG 也能跑
+    async with AsyncPostgresSaver.from_conn_string(psycopg_url()) as saver:
+        yield saver
+
+
+async def _close(iterator) -> None:
+    """停掉还没跑完的 astream（超时/异常后）：关生成器。已经结束的关了也无害。"""
+    if iterator is not None:
+        await iterator.aclose()
+
+
+class _Run:
+    """一轮的执行体：持有编译图和 config，负责把 astream 转成事件并随时能取回当前 state。"""
+
+    def __init__(self, plan: TurnPlan, saver: BaseCheckpointSaver, *, tenant_id: str, role: str,
+                 query: str, history: tuple[tuple[str, str], ...]) -> None:
+        cfg = get_settings().agent
+        self.plan = plan
+        self.translator = Translator(max_steps=cfg.max_steps)
+        self.graph = build_graph(saver)
+        self.config = {"recursion_limit": cfg.recursion_limit, "configurable": {
+            "thread_id": thread_id_for(tenant_id, plan.session_id, plan.turn_id), "role": role}}
+        self.input = {"turn_id": str(plan.turn_id), "session_id": str(plan.session_id), "tenant_id": tenant_id,
+                       "trace_id": plan.trace_id, "query": query, "history": list(history)}
+        self.state: dict = {}
+        self.interrupted = False
+
+    async def refresh(self) -> dict:
+        """从 checkpoint 取当前全量 state（挂起/中断时 memory_node 没跑，落库要用它）。必须在 saver 还开着时调。"""
+        snapshot = await self.graph.aget_state(self.config)
+        self.state = dict(snapshot.values)
+        self.interrupted = any(task.interrupts for task in snapshot.tasks)   # __interrupt__ 不在 values 里，看任务的中断记录
+        return self.state
+
+    async def events(self) -> AsyncIterator[dict]:
+        pending: list[str] = []          # 当前 agent 步的文本增量：决策步丢弃，作答步转 token
+        async for mode, chunk in self.graph.astream(self.input, self.config, stream_mode=STREAM_MODES):
+            if mode == "messages":
+                message, metadata = chunk
+                if metadata.get("langgraph_node") == "agent" and isinstance(message, AIMessageChunk) and message.content:
+                    pending.append(message.content if isinstance(message.content, str) else str(message.content))
+                continue
+            if "__interrupt__" in chunk:                  # approve_node 挂起：后面不再有节点更新
+                for item in chunk["__interrupt__"]:
+                    data = self.translator.on_interrupt(item.value)
+                    data["data"]["expires_at"] = _expires_at()
+                    yield data
+                continue
+            for node, update in chunk.items():
+                if not isinstance(update, dict):
+                    continue
+                for out in self.translator.on_update(node, update):     # 翻译器返回 list，逐个发
+                    yield out
+                if node == "agent":
+                    messages = update.get("messages") or []
+                    if messages and not getattr(messages[-1], "tool_calls", None):      # 作答步
+                        text = messages[-1].content if len(messages) > 1 else "".join(pending)
+                        if text:                                                       # 两条 AI 消息 = answer_model 作答：只取最终回答，不带草稿
+                            yield _event(SSEEvent.TOKEN, {"text": text if isinstance(text, str) else str(text)})
+                    pending.clear()
+
+
+async def run_turn(plan: TurnPlan, *, tenant_id: str, role: str, query: str,
+                   checkpointer: BaseCheckpointSaver | None = None) -> AsyncIterator[dict]:
+    """一轮 Agent 的事件流：step → ["tool_call" → step → tool_result]* → token… → turn_end；
+    写工具挂起止于 interrupt；墙钟触顶 → degraded + turn_end；不可恢复异常 → error(50004) + turn_end。
+    整轮都在 _saver 的上下文里：取 state 要用 saver 的连接，所以落库也在里面做完。"""
+    cfg = get_settings().agent
+    run: _Run | None = None
+    iterator = None
+    done = False                  # 终态已落库并已发 turn_end，或挂起已落库
+    async with _saver(checkpointer) as saver:
+        try:
+            run = _Run(plan, saver, tenant_id=tenant_id, role=role, query=query, history=plan.history)
+            yield _event(SSEEvent.STEP, {"index": 0, "max_steps": cfg.max_steps})      # 首个事件先发 step
+            deadline = asyncio.get_running_loop().time() + cfg.turn_timeout_seconds
+            iterator = run.events()
+            timed_out, failure = False, None
+            try:
+                while True:
+                    remaining = deadline - asyncio.get_running_loop().time()
+                    if remaining <= 0:
+                        raise _WallClock
+                    yield await asyncio.wait_for(iterator.__anext__(), remaining)
+            except StopAsyncIteration:                      # 流正常结束（StopAsyncIteration 是 Exception 子类，必须排在前面）
+                pass
+            except (_WallClock, asyncio.TimeoutError):     # 轮墙钟（§3.5.3）：强制收尾，不是故障
+                timed_out = True
+            except Exception as e:                         # noqa: BLE001 —— GraphRecursionError / ModelUnavailable / 其它：不可恢复，整轮 failed
+                failure = e
+            await _close(iterator)
+            state = await run.refresh()
+            if timed_out:
+                state["stop_reason"] = StopReason.forced
+                state["degraded_flags"] = list(state.get("degraded_flags") or []) + [TURN_TIMEOUT]
+                await asyncio.shield(persist_turn(tenant_id, state))
+                done = True
+                yield _event(SSEEvent.DEGRADED, {"reason": TURN_TIMEOUT, "fallback": "forced_answer"})
+                yield _turn_end(plan, state)
+            elif failure is not None:
+                state["stop_reason"] = StopReason.failed
+                await asyncio.shield(persist_turn(tenant_id, state, error=f"{type(failure).__name__}: {failure}"))
+                done = True
+                logger.error("agent turn aborted turn=%s: %r", plan.turn_id, failure,
+                             exc_info=True)                         # %r + 栈：空消息的异常也能看出类型和出处
+                yield _event(SSEEvent.ERROR, {"code": ErrorCode.AGENT_TURN_ABORTED, "message": "本轮执行中止，请重试"})
+                yield _turn_end(plan, state)
+            elif run.interrupted:                          # 写工具挂起：等人批准，不发 turn_end
+                state.setdefault("stop_reason", StopReason.interrupted)
+                await asyncio.shield(persist_turn(tenant_id, state))    # → turns.status = waiting_user
+                done = True
+            else:                                           # 正常跑完：memory_node 已落库，这里不重复
+                done = True
+                yield _turn_end(plan, state)
+        finally:
+            if run is not None and not done:               # 客户端断开 / 被取消：没到终态，补落库
+                exc = sys.exc_info()[0]
+                await _close(iterator)
+                state = await run.refresh()
+                state["stop_reason"] = (StopReason.cancelled
+                                        if exc in (GeneratorExit, asyncio.CancelledError, KeyboardInterrupt)
+                                        else StopReason.failed)
+                await asyncio.shield(persist_turn(tenant_id, state))

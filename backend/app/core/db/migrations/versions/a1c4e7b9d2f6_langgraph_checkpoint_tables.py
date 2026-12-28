@@ -7,7 +7,7 @@ Revises: e7c3a91b5d24
 不重放 v4/v9 两条 ALTER，checkpoint_writes 直接带 task_path，checkpoint_blobs.blob 直接可空。
 checkpoint_migrations 预填 v = 0..9，这样任何人误调 saver.setup() 时 range(10, 10) 为空，不会再建任何东西。
 索引用普通 CREATE INDEX 而不是上游的 CONCURRENTLY：Alembic 在事务里跑，且新表为空，结果等价，索引名保持上游原名。
-这四张表没有 tenant_id 列，也不加 RLS：上游用不带 schema 的表名，隔离靠 thread_id = f"{tenant_id}:{turn_id}" 精确匹配，
+这四张表没有 tenant_id 列，也不加 RLS：上游用不带 schema 的表名，隔离靠 thread_id = f"{tenant_id}:{session_id}:{turn_id}" 精确匹配，
 run_turn 自己拼 thread_id，不接用户输入。checkpoint_blobs 存消息全文，清理按 settings.agent.checkpoint_retention_days。
 """
 

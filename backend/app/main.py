@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import sys
+
 from fastapi import FastAPI
 
 from app.api.errors import ApiResponse, install_error_handlers
@@ -13,6 +16,9 @@ from app.core.mcp.builtin import register_builtin_tools
 from app.api.routes.documents import router as documents_router
 from app.api.middleware.logging import RequestLoggingMiddleware
 from app.api.routes.chat import router as chat_router       # 和其他 router 的 import 放一起
+
+if sys.platform == "win32":   # psycopg 异步（Agent checkpoint）在 Windows 上要求 Selector 循环；Linux 用 uvloop 不受影响
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 def create_app() -> FastAPI:
     app = FastAPI(title="rag-backend", lifespan=lifespan)
