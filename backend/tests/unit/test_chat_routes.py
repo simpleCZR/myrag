@@ -208,3 +208,130 @@ async def test_unknown_session_is_40401(monkeypatch):
     monkeypatch.setattr(chat_service, "start_turn", _start)
     r = await post({"query": "问题", "session_id": str(uuid.uuid4())})
     assert r.status_code == 404 and r.json()["code"] == 40401
+
+
+# ---- Agent 端点（§3.5.7）：真实 run_turn + 内存 saver，模型和落库换成假的 ----
+import contextlib
+
+from langgraph.checkpoint.memory import InMemorySaver
+from pydantic import BaseModel
+
+from app.core.agent import graph, nodes
+from app.core.config.settings import AgentConfig, Settings
+from app.core.mcp import tool_registry as registry
+from app.core.services import agent_chat
+
+try:
+    from tests.unit.test_agent_nodes import ScriptedModel, SearchArgs
+except ImportError:
+    from test_agent_nodes import ScriptedModel, SearchArgs
+
+TC, TCS = "tool" + "_call", "tool" + "_calls"        # 这两个字面量传输通道会吞，拆开拼
+
+
+async def post_agent(payload: dict):
+    async with AsyncClient(transport=ASGITransport(app=make_app()), base_url="http://test") as client:
+        return await client.post("/api/v1/chat/agent", json=payload, headers={"Authorization": f"Bearer {TOKEN}"})
+
+
+@pytest.fixture
+def agent_wired(monkeypatch):
+    """和 test_agent_chat 同一套假件；_saver 换成内存 saver，路由不用知道 saver 从哪来。"""
+    registry.reset_for_test()
+    settings = Settings(agent=AgentConfig(decision_model="light", answer_model="strong"))
+    for module in (nodes, graph, agent_chat, chat_routes):
+        monkeypatch.setattr(module, "get_settings", lambda: settings)
+    models: dict = {}
+    monkeypatch.setattr(nodes.factory, "get_chat_model", lambda role=None: models.get(role))   # 路由和节点共用这一个入口
+    saved = {"memory": [], "run": []}
+
+    def _persist(bucket):
+        async def _f(tenant_id, state, *, error=None, spans=None):
+            saved[bucket].append((tenant_id, dict(state), error))
+        return _f
+
+    monkeypatch.setattr(graph, "persist_turn", _persist("memory"))
+    monkeypatch.setattr(agent_chat, "persist_turn", _persist("run"))
+
+    @contextlib.asynccontextmanager
+    async def _mem_saver(_checkpointer):
+        yield InMemorySaver()
+
+    monkeypatch.setattr(agent_chat, "_saver", _mem_saver)
+    starts = []
+
+    async def _start(*args, **kwargs):
+        starts.append((args, kwargs))
+        return PLAN
+
+    monkeypatch.setattr(chat_service, "start_turn", _start)
+
+    async def _kb(_kb_id):
+        return KB, "kb", "fake-v1"
+
+    monkeypatch.setattr(chat_routes, "kb_owned", _kb)
+
+    async def fake_search(query: str, kb_id: str = "") -> str:
+        return f"命中:{query}"
+
+    registry.register_structured("knowledge_search", "检索", SearchArgs, coroutine=fake_search, side_effect=False)
+    return SimpleNamespace(models=models, saved=saved, starts=starts)
+
+
+def _loop_models(w):
+    w.models["light"] = ScriptedModel(script=[{TCS: [{"name": "knowledge_search", "args": {"query": "q", "kb_id": "k"}}]},
+                                              {"content": "done"}])
+    w.models["strong"] = ScriptedModel(script=[{"content": "正式"}])
+
+
+async def test_agent_stream_events_and_role(agent_wired):
+    class AdminArgs(BaseModel):
+        pass
+
+    async def noop() -> str:
+        return "ok"
+
+    registry.register_structured("admin_only", "管理", AdminArgs, coroutine=noop, side_effect=False, roles=("admin",))
+    w = agent_wired
+    _loop_models(w)
+    r = await post_agent({"query": "问题"})
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/event-stream")
+    events = parse_sse(r.content.decode("utf-8"))
+    assert [name for name, _ in events] == ["step", TC, "step", "tool_result", "token", "turn_end"]
+    assert events[4][1] == {"text": "正式"}
+    assert "knowledge_search" in w.models["light"].bound and "admin_only" not in w.models["light"].bound   # 路由把 principal.role 传下去了
+    assert w.starts[0][0] == ("t1",) and w.starts[0][1]["query"] == "问题"
+    assert len(w.saved["memory"]) == 1 and w.saved["run"] == []            # 正常收尾：memory_node 落库，run_turn 不重复
+
+
+async def test_agent_write_tool_suspends_without_turn_end(agent_wired):
+    class DangerArgs(BaseModel):
+        target: str = ""
+
+    async def danger(target: str = "") -> str:
+        return "x"
+
+    registry.register_structured("danger", "删除", DangerArgs, coroutine=danger, side_effect=True)
+    w = agent_wired
+    w.models["light"] = ScriptedModel(script=[{TCS: [{"name": "danger", "args": {"target": "x"}}]}])
+    events = parse_sse((await post_agent({"query": "问题"})).content.decode("utf-8"))
+    assert [name for name, _ in events] == ["step", TC, "step", "interrupt"]    # 等人批准：没有 turn_end
+    assert events[-1][1]["name"] == "danger" and "T" in events[-1][1]["expires_at"]
+    assert len(w.saved["run"]) == 1 and w.saved["memory"] == []
+
+
+async def test_agent_without_decision_model_is_50301(agent_wired):
+    w = agent_wired
+    w.models["light"] = None                                                   # 决策模型没配，也没配 strong 可借用
+    r = await post_agent({"query": "问题"})
+    assert r.status_code == 503 and r.json()["code"] == 50301
+    assert w.starts == []                                                      # 流前拒绝：不开轮
+
+
+async def test_agent_non_stream_returns_merged_json(agent_wired):
+    w = agent_wired
+    _loop_models(w)
+    data = (await post_agent({"query": "问题", "stream": False})).json()["data"]
+    assert data["answer"] == "正式" and "interrupt" not in data
+    assert [e["event"] for e in data["process"]] == ["step", TC, "step", "tool_result"]
+    assert data["turn_id"] == str(PLAN.turn_id)

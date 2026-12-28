@@ -1,5 +1,6 @@
 """聊天接口（§3.2）：POST /api/v1/chat，SSE 流式回吐，事件名见 constants.SSEEvent。
-流开始前的拒绝走统一错误包；流开始后的故障只发 error 事件，那时响应头已经发出。"""
+流开始前的拒绝走统一错误包；流开始后的故障只发 error 事件，那时响应头已经发出。
+POST /api/v1/chat/agent 走 Agent 编排（§3.5.7）：入参相同，事件多了 step / tool_call / tool_result / interrupt。"""
 from __future__ import annotations
 
 import json
@@ -14,8 +15,9 @@ from app.api.deps import get_principal, kb_owned, user_uuid
 from app.api.errors import ApiError, ApiResponse
 from app.api.security import Principal
 from app.core.config.constants import ErrorCode, SSEEvent
+from app.core.config.settings import get_settings
 from app.core.models import factory
-from app.core.services import chat as chat_service
+from app.core.services import agent_chat, chat as chat_service
 
 router = APIRouter(prefix="/api/v1/chat", tags=["chat"])
 
@@ -74,3 +76,49 @@ async def chat(body: ChatRequest, principal: Principal = Depends(get_principal))
 
     return StreamingResponse(stream(), media_type="text/event-stream",
                               headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+def _merged_agent(events: list[dict]) -> dict:
+    """Agent 非流式：token 合成 answer；过程事件原样进 process；挂起时单列 interrupt（那时没有 turn_end）。"""
+    data: dict = {"answer": "", "degraded": [], "process": []}
+    for event in events:
+        name, body = event["event"], event["data"]
+        if name == SSEEvent.TOKEN:
+            data["answer"] += body["text"]
+        elif name == SSEEvent.DEGRADED:
+            data["degraded"].append(body)
+        elif name == SSEEvent.INTERRUPT:
+            data["interrupt"] = body
+        elif name == SSEEvent.TURN_END:
+            data.update(body)
+        else:
+            data["process"].append(event)
+    return data
+
+def _stream(events) -> StreamingResponse:
+    async def stream() -> AsyncIterator[bytes]:
+        async for event in events:
+            yield _sse(event)
+    return StreamingResponse(stream(), media_type="text/event-stream",
+                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+@router.post("/agent")
+async def chat_agent(body: ChatRequest, principal: Principal = Depends(get_principal)) -> Response:
+    """Agent 问答（§3.5.7）。kb_id 只做归属校验：检索哪个库由模型通过工具决定。
+    决策模型没配 → 50301（流开始前）；流开始后的故障由 run_turn 发 error 事件并落库，这里不重复兜。"""
+    query = body.query.strip()
+    if not query:
+        raise ApiError(ErrorCode.BAD_PARAM, "问题不能为空", data={"field": "query"})
+    if body.kb_id is not None:
+        await kb_owned(body.kb_id)
+    if factory.get_chat_model(get_settings().agent.decision_model) is None:   # agent_node 每一步都会 ModelUnavailable
+        raise ApiError(ErrorCode.DEPENDENCY_UNAVAILABLE, "模型未配置，暂时不能问答")
+    try:
+        plan = await chat_service.start_turn(principal.tenant_id, user_id=user_uuid(principal),
+                                              session_id=body.session_id, query=query)
+    except chat_service.ChatError as e:
+        raise ApiError(e.code, e.message, data=e.data) from e
+    events = agent_chat.run_turn(plan, tenant_id=principal.tenant_id, role=principal.role, query=query)
+    if not body.stream:
+        return ApiResponse(data=_merged_agent([event async for event in events]))
+    return _stream(events)
