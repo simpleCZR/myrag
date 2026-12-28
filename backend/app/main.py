@@ -9,6 +9,7 @@ from app.api.middleware.tenant import TenantContextMiddleware
 from app.api.routes.auth import router as auth_router
 from app.api.routes.kb import router as kb_router
 from app.lifespan import lifespan
+from app.core.mcp.builtin import register_builtin_tools
 from app.api.routes.documents import router as documents_router
 from app.api.middleware.logging import RequestLoggingMiddleware
 from app.api.routes.chat import router as chat_router       # 和其他 router 的 import 放一起
@@ -17,6 +18,7 @@ def create_app() -> FastAPI:
     app = FastAPI(title="rag-backend", lifespan=lifespan)
     app.add_middleware(TenantContextMiddleware)
     app.add_middleware(RequestLoggingMiddleware)       # 后加的在外层：要包住里面所有层
+    register_builtin_tools()     # 内置工具登记：纯内存、幂等，和路由一样属于装配
     install_error_handlers(app)
     app.include_router(auth_router)
     app.include_router(kb_router)

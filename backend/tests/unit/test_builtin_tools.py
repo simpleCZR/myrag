@@ -99,3 +99,10 @@ async def test_missing_tenant_context_is_reported_not_raised(monkeypatch):
     out = await b.knowledge_search("q", "kb-1")
     assert NO_TENANT in out and "kb-1" not in out      # mentions the tenant context; never reached the kb check
     assert NO_TENANT in (await b.list_knowledge_bases())                    # same rule for the other tool
+
+
+def test_create_app_registers_builtin_tools():
+    from app.main import create_app                      # app factory = wiring, like routers
+    tr.reset_for_test()
+    create_app()
+    assert set(NAMES) <= set(tr.names())
