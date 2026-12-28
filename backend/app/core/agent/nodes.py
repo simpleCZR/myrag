@@ -9,6 +9,7 @@ import logging
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
+from langgraph.types import interrupt
 
 from app.core.agent.prompts import load_prompt
 from app.core.agent.state import AgentState
@@ -107,45 +108,75 @@ async def agent_node(state: AgentState, config: RunnableConfig) -> dict:
     return out
 
 
-async def tool_node(state: AgentState, config: RunnableConfig) -> dict:
-    """执行最后一个 AI 消息里的工具调用：只读工具直接跑（单次超时 node_timeout_seconds），写工具绝不在这里执行，
-    只放 pending_approval 交给 approve_node（9-3）。ask_user 抛 AskUserRequested → 本轮结束：final + clarify。
-    失败当文本交回模型改参数重试，不让轮次中断。"""
-    cfg = get_settings().agent
-    last = state["messages"][-1]
-    steps = list(state.get("steps", ()))
+async def _run_tool(name: str, args: dict, config: RunnableConfig) -> tuple[str, str]:
+    """跑一次工具，返回 (status, 给模型看的文本)。未注册/超时/异常都当文本交回模型，不抛；ask_user 的信号原样上抛。"""
+    timeout = get_settings().agent.node_timeout_seconds
+    try:
+        content = await asyncio.wait_for(registry.get(name).ainvoke(args, config), timeout)
+    except AskUserRequested:
+        raise
+    except KeyError:
+        return ToolCallStatus.failed, f"未知工具: {name}"
+    except asyncio.TimeoutError:
+        return ToolCallStatus.failed, f"工具 {name} 超过 {timeout} 秒未返回。请换一种方式，或基于已有信息作答。"
+    except Exception as e:  # noqa: BLE001 —— 工具失败当文本交回模型，不让轮次中断
+        logger.warning("tool failed name=%s: %s", name, e)
+        return ToolCallStatus.failed, f"工具 {name} 执行失败: {type(e).__name__}: {e}"
+    return ToolCallStatus.ok, str(content)
+
+
+def _set_step(steps: list[dict], call_id: str, status: str, content: str | None = None) -> None:
+    """按 call_id 更新那一步：ok 写 result（截断），failed 写 error，其它状态两者都清。"""
     index = {s["call_id"]: i for i, s in enumerate(steps)}
+    if call_id not in index:
+        return
+    steps[index[call_id]] = {**steps[index[call_id]], "status": status,
+                             "result": content[:STEP_RESULT_CHARS] if status == ToolCallStatus.ok else None,
+                             "error": content if status == ToolCallStatus.failed else None}
+
+
+async def tool_node(state: AgentState, config: RunnableConfig) -> dict:
+    """执行最后一个 AI 消息里的工具调用：只读工具直接跑（单次超时 node_timeout_seconds）；写工具绝不在这里执行，
+    只放 pending_approval、stop_reason=interrupted，交给 approve_node（9-3）。
+    ask_user 抛 AskUserRequested → 本轮结束：final + clarify。失败当文本交回模型改参数重试，不让轮次中断。"""
+    steps = list(state.get("steps", ()))
     results: list[ToolMessage] = []
-    for call in last.tool_calls or []:
+    for call in state["messages"][-1].tool_calls or []:
         name, args, call_id = call["name"], call.get("args") or {}, call.get("id") or ""
-        status, content, pending = ToolCallStatus.ok, "", None
+        if name in registry.names() and registry.is_write(name):
+            return {"pending_approval": call, "steps": steps, "stop_reason": StopReason.interrupted}
         try:
-            tool = registry.get(name)
-            if registry.is_write(name):
-                pending = call
-            else:
-                content = await asyncio.wait_for(tool.ainvoke(args, config), cfg.node_timeout_seconds)
+            status, content = await _run_tool(name, args, config)
         except AskUserRequested as e:
-            if call_id in index:
-                steps[index[call_id]] = {**steps[index[call_id]], "status": ToolCallStatus.ok,
-                                       "result": e.question[:STEP_RESULT_CHARS]}
+            _set_step(steps, call_id, ToolCallStatus.ok, e.question)
             return {"messages": [AIMessage(content=e.question)], "steps": steps,
                     "stop_reason": StopReason.final, "route": TurnRoute.clarify}
-        except KeyError:
-            status, content = ToolCallStatus.failed, f"未知工具: {name}"
-        except asyncio.TimeoutError:
-            status, content = ToolCallStatus.failed, f"工具 {name} 超过 {cfg.node_timeout_seconds} 秒未返回。请换一种方式，或基于已有信息作答。"
-        except Exception as e:  # noqa: BLE001 —— 工具失败当文本交回模型，不让轮次中断
-            status, content = ToolCallStatus.failed, f"工具 {name} 执行失败: {type(e).__name__}: {e}"
-            logger.warning("tool failed name=%s turn=%s: %s", name, state.get("turn_id"), e)
-        if pending is not None:
-            return {"pending_approval": pending, "steps": steps, "stop_reason": StopReason.interrupted}
-        if call_id in index:
-            steps[index[call_id]] = {**steps[index[call_id]], "status": status,
-                               "result": content[:STEP_RESULT_CHARS] if status == ToolCallStatus.ok else None,
-                               "error": content if status == ToolCallStatus.failed else None}
-        results.append(ToolMessage(content=str(content), tool_call_id=call_id, name=name))
+        _set_step(steps, call_id, status, content)
+        results.append(ToolMessage(content=content, tool_call_id=call_id, name=name))
     return {"messages": results, "steps": steps}
+
+
+async def approve_node(state: AgentState, config: RunnableConfig) -> dict:
+    """人在回路（9-3，红线 27）：写工具调用前 interrupt() 挂起等人批准；恢复值为 True / "approve" 才执行。
+    hitl.enabled=False 一律按拒绝处理，不放行。拒绝 → step skipped + 拒绝文本交回模型；批准 → 执行（同一套超时）。"""
+    cfg = get_settings().agent
+    call = state.get("pending_approval")
+    if not call:
+        raise RuntimeError("approve_node without pending_approval")
+    name, args, call_id = call["name"], call.get("args") or {}, call.get("id") or ""
+    decision = "reject"
+    if cfg.hitl.enabled:
+        decision = interrupt({"type": "approval_required", "call_id": call_id, "name": name,
+                             "args_masked": _mask_args(args)})
+    steps = list(state.get("steps", ()))
+    if decision is True or decision == "approve":
+        status, content = await _run_tool(name, args, config)
+    else:
+        status = ToolCallStatus.skipped
+        content = f"用户拒绝执行 {name}。不要重复同一操作；基于已有信息作答，或说明需要用户授权。"
+    _set_step(steps, call_id, status, content)
+    return {"messages": [ToolMessage(content=content, tool_call_id=call_id, name=name)],
+            "steps": steps, "pending_approval": None, "stop_reason": None}
 
 
 async def finalize_node(state: AgentState) -> dict:

@@ -26,6 +26,6 @@ class AgentState(TypedDict, total=False):
     token_in: int
     token_out: int
     prompt_ver: str
-    stop_reason: str                                # StopReason 的值
+    stop_reason: str | None                                # StopReason 的值
     route: str                                      # TurnRoute 的值
     pending_approval: dict | None                  # 挂起中的写工具调用
