@@ -12,5 +12,6 @@ def load_prompt(name: str) -> tuple[str, str]:
     raw = (_DIR / f"{name}.md").read_text(encoding="utf-8")
     assert raw.startswith("---\n"), f"{name}.md: missing front-matter"
     _, head, body = raw.split("---\n", 2)
-    meta = dict(line.split(": ", 1) for line in head.strip().splitlines())
+    meta = {k.strip(): v.strip().strip('")
+           for k, v in (line.split(": ", 1) for line in head.strip().splitlines())}
     return body.lstrip("\n"), meta["version"]
