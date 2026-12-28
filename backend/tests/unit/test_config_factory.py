@@ -84,3 +84,21 @@ def test_unknown_provider_degrades_instead_of_raising(monkeypatch, tmp_path):
     rep = factory.capability_report()
     assert rep["llm"].startswith("missing:build failed")
     assert factory.get("llm") is None  # 缓存了缺失，不会重复尝试装配
+
+
+def test_agent_model_roles_match_factory():
+    # AgentConfig roles are Literal-tied to factory.LLM_ROLES: a new factory role without a config counterpart goes red here
+    from typing import get_args
+    from app.core.config.settings import AgentConfig
+    from app.core.models.factory import LLM_ROLES
+    a = AgentConfig()
+    assert a.decision_model == "light" and a.answer_model == "strong"
+    for name in ("decision_model", "answer_model"):
+        assert set(get_args(AgentConfig.model_fields[name].annotation)) == set(LLM_ROLES)
+
+
+def test_agent_recursion_limit_formula():
+    # 3.5.3: 3*max_steps + 6 -> 21 by default
+    from app.core.config.settings import AgentConfig
+    assert AgentConfig().recursion_limit == 21
+    assert AgentConfig(max_steps=4).recursion_limit == 18

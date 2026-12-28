@@ -111,8 +111,15 @@ class AgentConfig(BaseModel):
     node_timeout_seconds: int = 30 # 单节点超时
     turn_timeout_seconds: int = 120 # 一轮的墙钟上限
     llm_max_concurrency: int = Field(4, ge=1) # LLM 并发闸（§2.5.2）
+    decision_model: Literal["light", "strong"] = "light"   # 3.5.1: role driving every agent_node step
+    answer_model: Literal["light", "strong"] = "strong"    # 3.5.1: role used only for the final answer
     checkpoint_retention_days: int = 7 # 已结束轮次的 checkpoint 保留期
     hitl: AgentHITLConfig = AgentHITLConfig()
+
+    @property
+    def recursion_limit(self) -> int:
+        """LangGraph recursion limit (3.5.3): one step may run agent + approve + tool, plus 6 for session/finalize/memory."""
+        return 3 * self.max_steps + 6
 
 class ToolsConfig(BaseModel):
     """工具权限矩阵（§3.5.4）：工具名 → 允许角色；没登记的工具对所有登录用户开放。"""
