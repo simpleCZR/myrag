@@ -256,6 +256,9 @@ reconcile: 启动时重入队中间状态；每日扫孤儿 → dry-run 报告 �
 **Agent 相关接口**
 | 路径 | 方法 | 入参 | 出参 |
 |---|---|---|---|
+| /api/v1/users | GET/POST/PATCH | — | 用户管理（RBAC） |
+| /api/v1/admin/maintenance | POST/GET | on(bool) | 开关入库队列（备份前置）；关闭期间上传 50301 |
+| /api/v1/admin/reconcile | POST | dry_run? | 孤儿扫描报告（暂缓） |
 | /api/v1/chat | POST | session_id?, query, kb_id?, attachments?, stream=true | SSE 事件流 |
 | /api/v1/chat/{turn_id}/approve | POST | approve(bool), comment? | 恢复被中断的轮次，返回新的 SSE 流（9-3） |
 | /api/v1/sessions，/sessions/{id} | GET/POST/PATCH/DELETE | kb_id, title；status(archive) | 会话列表/归档/级联清理（含 checkpoint） |
@@ -299,10 +302,10 @@ reconcile: 启动时重入队中间状态；每日扫孤儿 → dry-run 报告 �
 | users | 用户名全局唯一（租户只隔离数据）；`role ∈ admin/member/readonly` |
 | knowledge_bases | 建库固化 `embed_model_ver`（红线 10）；`UNIQUE(tenant_id, name)` |
 | documents | 状态 `uploading→parsing→indexing→indexed / partial / failed`，**没有 deleted 状态**；`failed_items [{type,id,reason,retry_count}]`；`kb_id` 只指向一个库，查重范围是「同一知识库内同 content_hash」 |
-| chunks | `id` 确定性；**分 `kind ∈ parent/child`**，`UNIQUE(doc_id, kind, seq)`，子块用 `parent_seq` 指向父块；`content_seg` 由 `content` 派生（监听器，内容不变不重算）；`tsv` 是生成列，**只对 child 生成**，父块恒为空；`chunk_type ∈ text/table/image_ref`；向量本体在 Chroma，collection = `rag_{model_ver}`，id = chunks.id |
+| chunks | id 当前是 ORM 默认 uuid4（deterministic_id 已有函数，indexer 未使用），重放幂等目前靠下面的唯一约束；确定性 id 第 2 步实现（红线 11）；**分 `kind ∈ parent/child`**，`UNIQUE(doc_id, kind, seq)`，子块用 `parent_seq` 指向父块；`content_seg` 由 `content` 派生（监听器，内容不变不重算）；`tsv` 是生成列，**只对 child 生成**，父块恒为空；`chunk_type ∈ text/table/image_ref`；向量本体在 Chroma，collection = `rag_{model_ver}`，id = chunks.id |
 | sessions | `user_id` 删用户置空不删会话 |
 | turns | `UNIQUE(session_id, seq)`；`route` 用 `TurnRoute ∈ rag/structured/agent/chitchat/clarify`，**这是意图层的值**，检索层的 semantic/precise/hybrid 不存这里；`degraded JSONB{items}`、`citations JSONB`；`answer` 为空表示未完成 |
-| tool_calls | 一行一次工具调用，`UNIQUE` 于 `(turn_id, seq)`；`status ∈ running/ok/failed/skipped`；**审计用，不用于恢复**；删 turn 级联删 |
+| tool_calls | 一行一次工具调用；**审计用，不用于恢复**；删 turn 级联删 |
 | traces | `turn_id` 删 turn 置空（保留 trace）；`trace_id` 贯穿一次请求；保留 `trace_retention_days`（默认 30） |
 | schema_registry | 登记的是**业务库表**：`table_name + dsn_alias`（引用业务库 DSN 别名）+ `owner_dept`（部门级权限）+ `columns`；`UNIQUE(tenant_id, table_name, dsn_alias)`；`enabled` 开关。**不是**文档里抽取的表 |
 | audit_logs | `user_id` 删用户置空；`action` 如 login/upload/delete/query；**审批动作（approve/deny）必须落这里** |
@@ -398,6 +401,7 @@ START → session_node → agent_node
                  → memory_node → END   stop_reason=forced
 不可恢复异常 → memory_node → END        stop_reason=failed + error(50004)
 ```
+- **route 由本轮实际调用的工具决定**：`knowledge_search`/`image_lookup` → rag；`table_query` → structured；外部 MCP 工具 → agent；`ask_user` → clarify；未调任何工具 → chitchat。一轮里调了多类工具时按 structured > agent > rag 的优先级取一个。
 - **两种模型配置**：`agent.decision_model`（默认 light）驱动 `agent_node` 的每一步决策——调工具、反问、还是作答；`agent.answer_model`（默认 strong）只在**最终作答**时使用。当前两者都是 glm-4-flash。
 - **反问是工具**：模型调内置工具 `ask_user(question)` 即结束本轮，比判断「这段话是不是问句」可靠。
 - **强制收尾**：触顶不是错误，`finalize_node` 里 tools 清空，模型只能作答。
@@ -423,7 +427,7 @@ stop_reason, route, pending_approval             # 结束与中断状态
 | 轮墙钟 `agent.turn_timeout_seconds` | 120 | 强制收尾 |
 | token 预算 BudgetGuard | 按 tenant | degrade → 强制收尾；reject → 结束并报 42201 |
 
-`agent` 配置段为**新增**，默认值以 `core/config/settings.py` 为准。LangGraph `recursion_limit` 按 `2*max_steps+3` 设。
+`agent` 配置段为**新增**，默认值以 `core/config/settings.py` 为准。LangGraph 的 recursion_limit 按 **3*max_steps + 6** 设（每步最多含 agent + approve + tool 三个节点，另留 session/finalize/memory 余量），默认 21。
 
 ### 3.5.4 工具统一注册（9-2）
 | 工具 | 类型 | 实现 | 阶段 |
@@ -608,7 +612,7 @@ uploading → parsing → indexing → indexed
 | 步 | 代码改动 | 对应章节 |
 |---|---|---|
 | 1 | `pyproject` 加 `langchain-openai`（只设下界）；`models.yaml` 的 `llm` 拆 `light/strong`；factory 增 `get_llm(role)` / `get_chat_model(role)`；`settings` 增 `agent` 段、`retrieval.enable_grader`（默认关）、`tools.acl` | §2.2、§2.5、§3.5.3 |
-| 1 | 清理 `constants.py` 的占位枚举：`DocStatus.DELETED`（表里没有 deleted 状态）、`TurnStatus` 与 models 重复；`Route` 混装检索层与意图层的值，改名为检索层专用 | §3.3 |
+| 1 | 清理 `constants.py` 的占位枚举：`DocStatus.DELETED`（表里没有 deleted 状态）、`TurnStatus` 保留并补 `WAITING_USER`，第 2 步作为 `turns.status` 列的枚举迁入 models；`Route` 混装检索层与意图层的值，改名为检索层专用 | §3.3 |
 | 2 | 迁移：`turns` 增 `status/prompt_ver/feedback/stop_reason`；删 `agent_tasks` 表与 `turns.agent_task_id`；建 `memories` | §3.3、D3 |
 | 3 | `core/agent/` 状态图与节点；`core/mcp/tool_registry`；`services/chat.py` 的 `_search_query` 下沉到 `knowledge_search`，`run_turn` 改为跑图 + 事件翻译；`SSEEvent` 增四个事件 | §3.5 |
 | 4 | LLM 并发闸；`/approve`、`/feedback` 接口；OTel exporter；`audit_logs` 记审批 | §3.5.5、§3.2、附录 A |
