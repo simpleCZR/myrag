@@ -126,13 +126,13 @@ async def _run_tool(name: str, args: dict, config: RunnableConfig) -> tuple[str,
 
 
 def _set_step(steps: list[dict], call_id: str, status: str, content: str | None = None) -> None:
-    """按 call_id 更新那一步：ok 写 result（截断），failed 写 error，其它状态两者都清。"""
+    """按 call_id 更新那一步：ok 写 result（截断），failed / skipped 写 error（拒绝原因也在这里），running 两者都清。"""
     index = {s["call_id"]: i for i, s in enumerate(steps)}
     if call_id not in index:
         return
     steps[index[call_id]] = {**steps[index[call_id]], "status": status,
                              "result": content[:STEP_RESULT_CHARS] if status == ToolCallStatus.ok else None,
-                             "error": content if status == ToolCallStatus.failed else None}
+                             "error": content if status in (ToolCallStatus.failed, ToolCallStatus.skipped) else None}
 
 
 async def tool_node(state: AgentState, config: RunnableConfig) -> dict:

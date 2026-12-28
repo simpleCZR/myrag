@@ -52,7 +52,7 @@ def rows_from_steps(steps, turn_id: str, tenant_id: str) -> list[ToolCall]:
             tool_name=step["name"], args=dict(step.get("args_masked") or {}),
             result={"text": step["result"]} if step.get("result") else None,
             status=status,
-            error_msg=step.get("error") or "" if status == ToolCallStatus.failed else "",
+            error_msg=step.get("error") or "" if status in (ToolCallStatus.failed, ToolCallStatus.skipped) else "",
             finished_at=now if status != ToolCallStatus.running else None))
     return rows
 

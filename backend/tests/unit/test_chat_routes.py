@@ -394,6 +394,7 @@ async def test_reject_skips_tool_and_tells_model(agent_wired, monkeypatch):
     events = parse_sse((await post_approve(PLAN.turn_id, {"approve": False})).content.decode("utf-8"))
     assert [name for name, _ in events] == ["tool_result", "token", "turn_end"]
     assert events[0][1]["status"] == "skipped" and "拒绝" in events[0][1]["preview"]
+    assert w.saved["memory"][0][1]["steps"][-1]["error"].startswith("用户拒绝执行")   # 审计里要能看出为什么 skipped
     assert events[1][1] == {"text": "正式"}
 
 
