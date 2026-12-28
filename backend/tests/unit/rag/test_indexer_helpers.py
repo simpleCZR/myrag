@@ -7,7 +7,6 @@ from app.core.rag.indexer import failed_items_from
 from app.core.rag.loaders.base import UnsupportedFileError
 from app.core.rag.loaders.plain_text import TextLoader, decode
 
-
 def test_failed_items_lists_only_unsettled_chunk_steps():
     a, b, c = "a", "b", "c"
     report = SyncReport("d1", [a, b, c], ["old"])
@@ -18,25 +17,23 @@ def test_failed_items_lists_only_unsettled_chunk_steps():
     report.delete_outcomes[SyncStep.FTS] = StepOutcome.INDEXED
 
     items = failed_items_from(report)
+
     assert len(items) == 3                                    # b 向量 1 条，c 两步 2 条；a 两条都成功不出
     assert {i["step"] for i in items if i["id"] == b} == {"vector"} and items[0]["type"] == "chunk"
     assert all(i["retry_count"] == 0 for i in items)
     assert any(i["reason"] == "ConnectionError: chroma down" for i in items if i["id"] == b)
 
-
 async def test_text_loader_pages_and_bom():
-    text = "第一页\n\f\n第二页\n"
+    text = "第一页的内容。\f\n第二页的内容。\n"
     blocks = await TextLoader().parse(text.encode("utf-8-sig"), "a.md")
     assert [b["page_no"] for b in blocks] == [1, 2]           # 空白页被跳过，页码保持原编号
-    assert [b["text"] for b in blocks] == ["第一页", "第二页"]
-    assert all(b["type"] == "text" for b in blocks)
+    assert [b["text"] for b in blocks] == ["第一页的内容。", "第二页的内容。"]
+    assert all(b["type"] == "paragraph" for b in blocks)
     assert decode("\ufeffabc".encode()) == "abc"              # BOM 被去掉
-
 
 async def test_text_loader_falls_back_to_gb18030():
     blocks = await TextLoader().parse("中文内容".encode("gb18030"), "a.txt")
     assert blocks[0]["text"] == "中文内容"
-
 
 async def test_text_loader_rejects_unsupported_suffix():
     with pytest.raises(UnsupportedFileError, match="pdf"):

@@ -19,6 +19,7 @@ class Chunk:
     page_no: tuple[int, int]                # (起始页, 结束页)
     parent_seq: int | None = None           # 子块指向父块 seq；父块为 None
     placeholders: list[Placeholder] = field(default_factory=list)
+    header_path: tuple[str, ...] = ()       # 所属章节的标题路径（从外到内）；文档没有标题就是空
     id: uuid.UUID | None = None               # 由 TextChunker.build_ids 填充（确定性 UUID，与 chunks.id 一致）
 
 @dataclass(frozen=True)

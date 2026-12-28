@@ -1,4 +1,4 @@
-"""M03-① chunking UT：parent-child 结构、偏移坐标系、确定性 id、占位符完整性。"""
+"""M03-① chunking UT：parent-child 结构、偏移坐标系、确定性 id、占位符完整性、按标题分节。"""
 import pytest
 
 from app.core.rag.chunking import ChunkConfig, TextChunker
@@ -6,21 +6,21 @@ from app.core.rag.chunking.text_chunker import document_text
 
 CFG = ChunkConfig(parent_size=200, child_size=50, child_overlap=0)
 
-
 def blocks(*texts: str, page: int = 1) -> list[dict]:
     return [{"type": "text", "text": t, "page_no": page} for t in texts]
 
+def heading(text: str, level: int = 1, page: int = 1) -> dict:
+    return {"type": "heading", "text": text, "level": level, "page_no": page}
 
 # ─────────────── 结构与尺寸 ───────────────
 def test_parent_child_sizes_and_linkage():
-    text = "第一句。第二句。第三句。第四句。" * 30          # 单 block 360 字 > parent 200 → 硬切
+    text = "第一句。第二句。第三句。第四句。" * 30          # 单 block 360 字 > parent 200 → 按句子切
     parents, children = TextChunker(CFG).split(blocks(text))
     assert len(parents) >= 2 and all(len(p.content) <= 200 for p in parents)
     assert children and all(len(c.content) <= 50 for c in children)
     assert {c.parent_seq for c in children} == set(range(len(parents)))
     for c in children:
         assert parents[c.parent_seq].text_offset[0] <= c.text_offset[0] < c.text_offset[1] <= parents[c.parent_seq].text_offset[1]
-
 
 def test_parents_cover_document_text_in_order():
     bl = blocks("甲" * 80, "乙" * 80, "丙" * 80)             # 每 80 字：甲+乙 装进一个父块，丙单独
@@ -32,7 +32,6 @@ def test_parents_cover_document_text_in_order():
     full = document_text(bl)
     assert all(full[s:e] == p.content for p in parents for s, e in [p.text_offset])
 
-
 def test_children_tile_parent_without_overlap():
     bl = blocks("。".join(f"句子{i}" for i in range(40)) + "。")
     parents, children = TextChunker(CFG).split(bl)
@@ -42,11 +41,9 @@ def test_children_tile_parent_without_overlap():
     assert cs[-1].text_offset[1] == pc.text_offset[1]
     assert all(a.text_offset[1] == b.text_offset[0] for a, b in zip(cs, cs[1:]))   # overlap=0 → 无缝
 
-
 def test_empty_and_blank_input():
     assert TextChunker(CFG).split([]) == ([], [])
     assert TextChunker(CFG).split(blocks("", "   ")) == ([], [])
-
 
 # ─────────────── 页码 ───────────────
 def test_page_range_spans_blocks():
@@ -54,7 +51,6 @@ def test_page_range_spans_blocks():
     parents, children = TextChunker(CFG).split(bl)
     assert parents[0].page_no == (1, 7)
     assert children[-1].page_no == (7, 7)
-
 
 # ─────────────── 占位符 ───────────────
 def test_placeholders_recorded_and_never_split():
@@ -67,7 +63,6 @@ def test_placeholders_recorded_and_never_split():
     for c in children:
         for p in c.placeholders:
             assert c.content[p.offset:].startswith(f"[[{p.kind}:{p.ref}]]")
-
 
 # ─────────────── 确定性 id（红线 11） ───────────────
 def test_ids_deterministic_and_content_sensitive():
@@ -100,3 +95,40 @@ def test_child_seq_is_unique_across_whole_document():
     parents, children = TextChunker(CFG).split(blocks("第一句。第二句。第三句。第四句。" * 30))
     assert len({c.parent_seq for c in children}) >= 2        # 确实跨了多个父块
     assert [c.seq for c in children] == list(range(len(children)))   # uq_chunks_doc_kind_seq 的前提
+
+# ─────────────── 按标题分节（语义分块） ───────────────
+def test_sections_follow_headings_and_carry_header_path():
+    bl = [heading("员工手册"), {"type": "paragraph", "text": "总则正文。", "page_no": 1},
+          heading("年假", 2), {"type": "paragraph", "text": "年假十五天。", "page_no": 1},
+          heading("病假", 2), {"type": "paragraph", "text": "病假要交证明。", "page_no": 1}]
+    parents, children = TextChunker(ChunkConfig(parent_size=40, child_size=50)).split(bl)
+    assert [p.header_path for p in parents] == [("员工手册",), ("员工手册", "年假"), ("员工手册", "病假")]
+    assert parents[1].content == "年假\n\n年假十五天。"                  # 标题行是父块的一部分
+    assert {c.parent_seq for c in children} == {0, 1, 2}
+    assert all(c.header_path == parents[c.parent_seq].header_path for c in children)
+    full = document_text(bl)
+    assert all(full[s:e] == p.content for p in parents for s, e in [p.text_offset])   # 父块仍然首尾相接覆盖全文
+
+def test_long_section_splits_at_sentence_boundary_keeps_header():
+    body = "。".join(f"规则{i}" for i in range(40)) + "。"                 # 190 字，超过 parent 60
+    bl = [heading("考勤管理"), {"type": "paragraph", "text": body, "page_no": 1}]
+    parents, children = TextChunker(ChunkConfig(parent_size=60, child_size=50)).split(bl)
+    assert len(parents) == 4 and all(len(p.content) <= 60 for p in parents)
+    assert all(p.header_path == ("考勤管理",) for p in parents)        # 同一节切出的父块共用标题路径
+    assert all(p.content.endswith(("。", "！", "？", "；")) for p in parents[1:])   # 不再按字符硬切
+    assert all(p.content.startswith("规则") for p in parents[1:])
+    assert {c.parent_seq for c in children} == set(range(len(parents)))
+
+def test_heading_level_pops_the_stack():
+    bl = [heading("A", 1), {"type": "paragraph", "text": "正文。", "page_no": 1},
+          heading("B", 2), {"type": "paragraph", "text": "正文。", "page_no": 1},
+          heading("C", 2), {"type": "paragraph", "text": "正文。", "page_no": 1},
+          heading("D", 1), {"type": "paragraph", "text": "正文。", "page_no": 1}]
+    parents, _ = TextChunker(ChunkConfig(parent_size=40, child_size=50)).split(bl)
+    assert [p.header_path for p in parents] == [("A",), ("A", "B"), ("A", "C"), ("D",)]
+
+def test_blocks_without_headings_form_one_section():
+    parents, children = TextChunker(ChunkConfig(parent_size=40, child_size=50)).split(
+        [{"type": "text", "text": "第一段。", "page_no": 1}, {"type": "text", "text": "第二段。", "page_no": 1}])
+    assert all(p.header_path == () for p in parents)
+    assert all(c.header_path == () for c in children)
