@@ -602,7 +602,7 @@ uploading → parsing → indexing → indexed
 | 模型能力与分级 | `configs/models.yaml` |
 | 依赖与版本 | `pyproject.toml` + 锁文件 |
 | 提示词及其版本 | `core/agent/prompts/` |
-| 错误码 | `app/api` 的 errors 模块 |
+| 错误码 | `core/config/constants.py::ErrorCode`（HTTP 状态映射在 `app/api/errors.py`） |
 | SSE 事件名 | `core/config/constants.py::SSEEvent` |
 | 部署编排、备份脚本 | `deploy/` |
 | 目录结构、模块进度 | 仓库本身（文档不记进度） |
@@ -612,7 +612,7 @@ uploading → parsing → indexing → indexed
 | 步 | 代码改动 | 对应章节 |
 |---|---|---|
 | 1 | `pyproject` 加 `langchain-openai`（只设下界）；`models.yaml` 的 `llm` 拆 `light/strong`；factory 增 `get_llm(role)` / `get_chat_model(role)`；`settings` 增 `agent` 段、`retrieval.enable_grader`（默认关）、`tools.acl` | §2.2、§2.5、§3.5.3 |
-| 1 | 清理 `constants.py` 的占位枚举：`DocStatus.DELETED`（表里没有 deleted 状态，删掉）；`TurnStatus` 保留并补 `WAITING_USER`，第 2 步作为 `turns.status` 列的枚举迁入 models；`Route` 混装检索层与意图层的值，改名为检索层专用；确认无引用后删除 `constants.deterministic_id`（未被使用的 sha1 版，与 `core/utils/ids.deterministic_uuid` 重复） | §3.3 |
+| 1 | 清理 `constants.py`：`TurnStatus` 补 `WAITING_USER`（全仓库无引用；第 2 步作为 `turns.status` 列的枚举迁入 models）；`Route` 全仓库无引用，改名 `RetrievalRoute`，只留检索层的 semantic/precise/hybrid；开头那个空的 `ErrorCode` 占位类与文件末尾的正式定义重复，删占位 | §3.3 |
 | 2 | 迁移：`turns` 增 `status/prompt_ver/feedback/stop_reason`；删 `agent_tasks` 表与 `turns.agent_task_id`；建 `memories`；`tool_calls` 加 `UNIQUE(turn_id, seq)` | §3.3、D3 |
 | 3 | `core/agent/` 状态图与节点；`core/mcp/tool_registry`；`services/chat.py` 的 `_search_query` 下沉到 `knowledge_search`，`run_turn` 改为跑图 + 事件翻译；`SSEEvent` 增四个事件 | §3.5 |
 | 4 | LLM 并发闸；`/approve`、`/feedback` 接口；OTel exporter；`audit_logs` 记审批；维护模式接口 | §3.5.5、§3.2、附录 A |
