@@ -335,3 +335,102 @@ async def test_agent_non_stream_returns_merged_json(agent_wired):
     assert data["answer"] == "正式" and "interrupt" not in data
     assert [e["event"] for e in data["process"]] == ["step", TC, "step", "tool_result"]
     assert data["turn_id"] == str(PLAN.turn_id)
+
+
+# ---- 批准/拒绝（§3.5.5）：同一个 InMemorySaver 跨两条流 ----
+from app.core.db.models import TurnStatus
+
+
+async def _suspend(w, monkeypatch, saver):
+    """跑一条挂在写工具上的流：thread_id 里的 turn/session 就是 checkpoint 的键。"""
+    class DangerArgs(BaseModel):
+        target: str = ""
+
+    async def danger(target: str = "") -> str:
+        return f"已删除:{target}"
+
+    registry.register_structured("danger", "删除", DangerArgs, coroutine=danger, side_effect=True)
+
+    @contextlib.asynccontextmanager
+    async def _shared(_checkpointer):
+        yield saver
+
+    monkeypatch.setattr(agent_chat, "_saver", _shared)
+    w.models["light"] = ScriptedModel(script=[{TCS: [{"name": "danger", "args": {"target": "x"}}]}])
+    events = parse_sse((await post_agent({"query": "问题"})).content.decode("utf-8"))
+    assert [name for name, _ in events] == ["step", TC, "step", "interrupt"]
+    approved = []
+
+    async def _begin(tenant_id, turn_id, *, user_id, approve, comment=None):
+        approved.append((tenant_id, turn_id, approve, comment))
+        return chat_service.TurnPlan(turn_id, PLAN.session_id, "", ())
+
+    monkeypatch.setattr(agent_chat, "begin_approval", _begin)
+    w.models["light"] = ScriptedModel(script=[{"content": "done"}])
+    w.models["strong"] = ScriptedModel(script=[{"content": "正式"}])
+
+
+async def post_approve(turn_id, payload: dict):
+    url = f"/api/v1/chat/{turn_id}/approve"
+    async with AsyncClient(transport=ASGITransport(app=make_app()), base_url="http://test") as client:
+        return await client.post(url, json=payload, headers={"Authorization": f"Bearer {TOKEN}"})
+
+
+async def test_approve_resumes_from_checkpoint_and_runs_tool(agent_wired, monkeypatch):
+    w = agent_wired
+    await _suspend(w, monkeypatch, InMemorySaver())
+    r = await post_approve(PLAN.turn_id, {"approve": True, "comment": "可以"})
+    assert r.status_code == 200
+    events = parse_sse(r.content.decode("utf-8"))
+    assert [name for name, _ in events] == ["tool_result", "token", "turn_end"]      # 恢复流不发 step(0)
+    assert events[0][1]["status"] == "ok" and events[0][1]["preview"] == "已删除:x"
+    assert events[1][1] == {"text": "正式"}
+    assert w.saved["memory"][0][1]["route"] == "agent" and len(w.saved["run"]) == 1    # 恢复后由 memory_node 落库；挂起那次不重复
+
+
+async def test_reject_skips_tool_and_tells_model(agent_wired, monkeypatch):
+    w = agent_wired
+    await _suspend(w, monkeypatch, InMemorySaver())
+    events = parse_sse((await post_approve(PLAN.turn_id, {"approve": False})).content.decode("utf-8"))
+    assert [name for name, _ in events] == ["tool_result", "token", "turn_end"]
+    assert events[0][1]["status"] == "skipped" and "拒绝" in events[0][1]["preview"]
+    assert events[1][1] == {"text": "正式"}
+
+
+async def test_approve_when_not_waiting_is_40902(agent_wired, monkeypatch):
+    async def _begin(*args, **kwargs):
+        raise chat_service.ChatError(ErrorCode.NOT_AWAITING_APPROVAL, "该轮不在等待审批")
+
+    monkeypatch.setattr(agent_chat, "begin_approval", _begin)
+    r = await post_approve(PLAN.turn_id, {"approve": True})
+    assert r.status_code == 409 and r.json()["code"] == 40902
+
+
+async def test_begin_approval_checks_status_and_writes_audit(monkeypatch):
+    row = SimpleNamespace(session_id=PLAN.session_id, status=TurnStatus.waiting_user)
+    added = []
+
+    class _Session:
+        async def execute(self, stmt):
+            return SimpleNamespace(first=lambda: row)
+
+        def add(self, obj):
+            added.append(obj)
+
+    @contextlib.asynccontextmanager
+    async def _scope(_tenant):
+        yield _Session()
+
+    monkeypatch.setattr(agent_chat, "session_scope", _scope)
+    plan = await agent_chat.begin_approval("t1", PLAN.turn_id, user_id=None, approve=True, comment="可以")
+    assert plan == chat_service.TurnPlan(PLAN.turn_id, PLAN.session_id, "", ())
+    assert added[0].action == "approve" and added[0].target == str(PLAN.turn_id)
+    assert added[0].detail == {"approve": True, "comment": "可以", "session_id": str(PLAN.session_id)}
+    row.status = TurnStatus.completed
+    with pytest.raises(chat_service.ChatError) as e:
+        await agent_chat.begin_approval("t1", PLAN.turn_id, user_id=None, approve=True)
+    assert e.value.code == ErrorCode.NOT_AWAITING_APPROVAL and len(added) == 1   # 不在等待：不记审计
+    row = None
+    with pytest.raises(chat_service.ChatError) as e:
+        await agent_chat.begin_approval("t1", PLAN.turn_id, user_id=None, approve=False)
+    assert e.value.code == ErrorCode.NOT_FOUND

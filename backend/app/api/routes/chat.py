@@ -122,3 +122,22 @@ async def chat_agent(body: ChatRequest, principal: Principal = Depends(get_princ
     if not body.stream:
         return ApiResponse(data=_merged_agent([event async for event in events]))
     return _stream(events)
+
+
+class ApproveRequest(BaseModel):
+    approve: bool
+    comment: str | None = Field(default=None, max_length=500)
+
+@router.post("/{turn_id}/approve")
+async def approve_turn(turn_id: uuid.UUID, body: ApproveRequest,
+                      principal: Principal = Depends(get_principal)) -> Response:
+    """批准/拒绝写工具（§3.5.5）：不在等待 → 40902；否则记审计，Command(resume) 从 checkpoint 恢复，回一条新的 SSE 流。
+    批准必须由人发起：这条路由是图外唯一的入口，图里没有通往它的路径。"""
+    try:
+        plan = await agent_chat.begin_approval(principal.tenant_id, turn_id, user_id=user_uuid(principal),
+                                              approve=body.approve, comment=body.comment)
+    except chat_service.ChatError as e:
+        raise ApiError(e.code, e.message, data=e.data) from e
+    resume = agent_chat.RESUME_APPROVE if body.approve else agent_chat.RESUME_REJECT
+    events = agent_chat.run_turn(plan, tenant_id=principal.tenant_id, role=principal.role, query="", resume=resume)
+    return _stream(events)

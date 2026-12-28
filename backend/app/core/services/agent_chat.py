@@ -16,14 +16,17 @@ from datetime import datetime, timedelta, timezone
 
 from langchain_core.messages import AIMessageChunk
 from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.types import Command
+from sqlalchemy import select
 
 from app.core.agent.graph import build_graph
 from app.core.agent.persist import persist_turn
 from app.core.agent.translator import Translator
 from app.core.config.constants import ErrorCode, SSEEvent
 from app.core.config.settings import get_settings
-from app.core.db.models import StopReason
-from app.core.services.chat import TurnPlan
+from app.core.db import session_scope
+from app.core.db.models import AuditLog, StopReason, Turn, TurnStatus
+from app.core.services.chat import ChatError, TurnPlan
 
 logger = logging.getLogger(__name__)
 
@@ -97,9 +100,9 @@ class _Run:
         self.interrupted = any(task.interrupts for task in snapshot.tasks)   # __interrupt__ 不在 values 里，看任务的中断记录
         return self.state
 
-    async def events(self) -> AsyncIterator[dict]:
+    async def events(self, resume: str | None = None) -> AsyncIterator[dict]:
         pending: list[str] = []          # 当前 agent 步的文本增量：决策步丢弃，作答步转 token
-        async for mode, chunk in self.graph.astream(self.input, self.config, stream_mode=STREAM_MODES):
+        async for mode, chunk in self.graph.astream(Command(resume=resume) if resume else self.input, self.config, stream_mode=STREAM_MODES):
             if mode == "messages":
                 message, metadata = chunk
                 if metadata.get("langgraph_node") == "agent" and isinstance(message, AIMessageChunk) and message.content:
@@ -126,7 +129,8 @@ class _Run:
 
 
 async def run_turn(plan: TurnPlan, *, tenant_id: str, role: str, query: str,
-                   checkpointer: BaseCheckpointSaver | None = None) -> AsyncIterator[dict]:
+                   checkpointer: BaseCheckpointSaver | None = None,
+                   resume: str | None = None) -> AsyncIterator[dict]:
     """一轮 Agent 的事件流：step → ["tool_call" → step → tool_result]* → token… → turn_end；
     写工具挂起止于 interrupt；墙钟触顶 → degraded + turn_end；不可恢复异常 → error(50004) + turn_end。
     整轮都在 _saver 的上下文里：取 state 要用 saver 的连接，所以落库也在里面做完。"""
@@ -137,9 +141,10 @@ async def run_turn(plan: TurnPlan, *, tenant_id: str, role: str, query: str,
     async with _saver(checkpointer) as saver:
         try:
             run = _Run(plan, saver, tenant_id=tenant_id, role=role, query=query, history=plan.history)
-            yield _event(SSEEvent.STEP, {"index": 0, "max_steps": cfg.max_steps})      # 首个事件先发 step
+            if resume is None:                                             # 恢复流接在前一条流后面，不发 step(0)
+                yield _event(SSEEvent.STEP, {"index": 0, "max_steps": cfg.max_steps})
             deadline = asyncio.get_running_loop().time() + cfg.turn_timeout_seconds
-            iterator = run.events()
+            iterator = run.events(resume)
             timed_out, failure = False, None
             try:
                 while True:
@@ -186,3 +191,23 @@ async def run_turn(plan: TurnPlan, *, tenant_id: str, role: str, query: str,
                                         if exc in (GeneratorExit, asyncio.CancelledError, KeyboardInterrupt)
                                         else StopReason.failed)
                 await asyncio.shield(persist_turn(tenant_id, state))
+
+
+RESUME_APPROVE, RESUME_REJECT = "approve", "reject"   # approve_node 只认这两个；别的值（含超时后传进来的）都按拒绝
+
+async def begin_approval(tenant_id: str, turn_id, *, user_id, approve: bool,
+                        comment: str | None = None) -> TurnPlan:
+    """批准/拒绝的前置（§3.5.5）：这一轮必须属于本租户且 status=waiting_user，否则 40401 / 40902。
+    人在这里做了决定：先记 audit_logs 再恢复图，之后流里出什么问题都不回滚这条。
+    恢复流不重新开轮——历史、trace、steps 都在 checkpoint 里，TurnPlan 只用来拼 thread_id。"""
+    async with session_scope(tenant_id) as session:
+        row = (await session.execute(
+            select(Turn.session_id, Turn.status).where(Turn.id == turn_id))).first()
+        if row is None:                                   # RLS：别的租户的轮次查不到，按不存在返回
+            raise ChatError(ErrorCode.NOT_FOUND, f"轮次不存在: {turn_id}")
+        if row.status != TurnStatus.waiting_user:
+            raise ChatError(ErrorCode.NOT_AWAITING_APPROVAL, "该轮不在等待审批")
+        session.add(AuditLog(tenant_id=tenant_id, user_id=user_id, action="approve" if approve else "deny",
+                             target=str(turn_id),
+                             detail={"approve": approve, "comment": comment or "", "session_id": str(row.session_id)}))
+    return TurnPlan(turn_id, row.session_id, "", ())
