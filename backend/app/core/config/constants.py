@@ -1,16 +1,10 @@
-"""全局常量：错误码 / 进程内状态 / SSE 事件名 / 检索路标签。带持久化值的枚举只在 db.models 定义一份，业务代码从那里导入。"""
+"""全局常量：错误码 / SSE 事件名 / 检索路标签。带持久化值的枚举只在 db.models 定义一份，业务代码从那里导入。"""
 
 from enum import StrEnum
 
 class IntEnumLike(int):
     pass
 
-class TurnStatus(StrEnum):        # 进程内轮次状态；第 2 步迁入 models 作 turns.status 的枚举
-    RUNNING = "running"
-    WAITING_USER = "waiting_user"   # 人在回路：等人批准写工具（9-3）
-    COMPLETED = "completed"
-    FAILED = "failed"
-    CANCELLED = "cancelled"
 
 class SSEEvent(StrEnum):
     TOKEN = "token"

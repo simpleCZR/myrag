@@ -21,7 +21,7 @@ TENANT_TABLES = frozenset(
         "sessions",
         "turns",
         "tool_calls",
-        "agent_tasks",
+        "memories",
         "traces",
         "schema_registry",
         "audit_logs",

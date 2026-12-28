@@ -1,11 +1,11 @@
-from sqlalchemy import UniqueConstraint
+from sqlalchemy import CheckConstraint, UniqueConstraint
 
 from app.core.db import models  # noqa: F401
 from app.core.db.base import Base
 
 EXPECTED_TABLES = {
     "users", "knowledge_bases", "documents", "chunks",
-    "sessions", "turns", "tool_calls", "agent_tasks", "traces",
+    "sessions", "turns", "tool_calls", "memories", "traces",
     "schema_registry", "audit_logs", "recycle",
 }
 
@@ -14,10 +14,12 @@ FK_EXPECTATIONS = {
     ("documents", "kb_id"): ("knowledge_bases", "CASCADE"),
     ("chunks", "doc_id"): ("documents", "CASCADE"),
     ("turns", "session_id"): ("sessions", "CASCADE"),
-    ("turns", "agent_task_id"): ("agent_tasks", "SET NULL"),
     ("tool_calls", "turn_id"): ("turns", "CASCADE"),
-    ("agent_tasks", "session_id"): ("sessions", "CASCADE"),
     ("traces", "turn_id"): ("turns", "SET NULL"),
+    ("memories", "user_id"): ("users", "CASCADE"),
+    ("memories", "session_id"): ("sessions", "CASCADE"),
+    ("memories", "kb_id"): ("knowledge_bases", "CASCADE"),
+    ("memories", "source_turn_id"): ("turns", "SET NULL"),
 }
 
 
@@ -59,7 +61,7 @@ def test_turn_route_values():
 def test_all_relationships_raise_on_lazy():
     from sqlalchemy import inspect as sa_inspect
     for cls in (models.Document, models.Chunk, models.ChatSession,
-                models.Turn, models.ToolCall, models.AgentTask,
+                models.Turn, models.ToolCall,
                 models.KnowledgeBase):
         for rel in sa_inspect(cls).relationships:
             assert rel.lazy == "raise", f"{cls.__name__}.{rel.key} lazy 应为 raise"
@@ -68,3 +70,27 @@ def test_all_relationships_raise_on_lazy():
 
 def test_deleted_status_absent():
     assert not hasattr(models.DocStatus, "deleted")
+
+
+def test_turn_status_values():
+    # 与迁移 e7c3a91b5d24 的库端枚举一致
+    assert [s.value for s in models.TurnStatus] == [
+        "running", "waiting_user", "completed", "failed", "cancelled"]
+
+
+def test_stop_reason_values():
+    assert [s.value for s in models.StopReason] == [
+        "final", "forced", "interrupted", "failed", "cancelled"]
+
+
+def test_unique_turn_seq_on_tool_table():
+    table = Base.metadata.tables[models.ToolCall.__tablename__]
+    cons = [c for c in table.constraints if isinstance(c, UniqueConstraint)]
+    assert any(c.name == f"uq_{table.name}_turn_id"
+        and [c2.name for c2 in c.columns] == ["turn_id", "seq"] for c in cons)
+
+
+def test_memories_constraints_declared():
+    names = {c.name for c in Base.metadata.tables["memories"].constraints
+        if isinstance(c, CheckConstraint)}
+    assert {"chk_memories_scope", "chk_tenant_id_not_empty"} <= names
