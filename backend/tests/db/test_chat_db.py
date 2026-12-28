@@ -13,6 +13,7 @@ from app.core.services.chat import run_turn, start_turn
 from app.api.security import Principal, issue_token
 from app.core.config.settings import get_settings
 from app.core.db import dispose_engine, init_engine
+from app.core.db.models import StopReason, TurnStatus
 from app.core.db.tenant_ctx import clear_tenant
 
 TENANT, OTHER = "chat-t1", "chat-t2"
@@ -129,3 +130,14 @@ async def test_client_disconnect_persists_cancelled():
         clear_tenant()
         await dispose_engine()
         await _cleanup()
+
+
+@pytest.mark.parametrize(("typname", "values"), [
+    ("turn_status", [e.value for e in TurnStatus]),
+    ("turn_stop_reason", [e.value for e in StopReason]),
+])
+async def test_pg_enum_labels_match_models(typname, values):
+    """PG enum labels must equal the model enum, in order. Catches a migration that
+    creates the type with literal labels that drift from the model (or vice versa)."""
+    rows = await _rows("select e.enumlabel from pg_enum e join pg_type ty on ty.oid = e.enumtypid where ty.typname = :n order by e.enumsortorder", n=typname)
+    assert [r[0] for r in rows] == values
