@@ -117,8 +117,17 @@ def _fallback_label(reason: str) -> str:
 
 
 def _citations(hits: list[SearchHit]) -> list[dict]:
-    return [{"type": "text", "chunk_id": h.id, "doc_id": h.doc_id,
-             "page": h.metadata.get("page_no")} for h in hits]
+    """引用给前端。页码取 page_start：向量路和全文路都给这个键，page_no 只是旧假对象的习惯。
+    章节路径有才带 section，老数据和无标题文档没有这个键。"""
+    out: list[dict] = []
+    for h in hits:
+        citation = {"type": "text", "chunk_id": h.id, "doc_id": h.doc_id,
+                    "page": h.metadata.get("page_start", h.metadata.get("page_no"))}
+        if h.metadata.get("header_path"):
+            citation["section"] = h.metadata["header_path"]
+        out.append(citation)
+    return out
+
 
 
 def _estimate(text: str) -> int:

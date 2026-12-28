@@ -5,14 +5,17 @@ from collections.abc import Mapping, Sequence
 from enum import StrEnum
 from typing import Any, Protocol, runtime_checkable
 
+from app.core.rag.chunking.base import index_text
 from app.core.rag.vectorstore.base import SearchHit
-
 
 class HitSource(StrEnum):
     """检索路标签：用于归一与降级原因前缀。"""
     VECTOR = "vector"
     FTS = "fts"
 
+def hit_text(hit: SearchHit) -> str:
+    """给 reranker 和提示词用的文本：标题路径在前，正文在后。没有标题就是正文本身。"""
+    return index_text(hit.metadata.get("header_path") or "", hit.content)
 
 def as_hit(raw: Any) -> SearchHit:
     """把一路的原始返回统一成 SearchHit。已是 SearchHit 直接返回；另支持属性对象、三元组、dict。
@@ -37,8 +40,6 @@ def as_hit(raw: Any) -> SearchHit:
                 meta[key] = val
     return SearchHit(str(hit_id), float(score or 0.0), meta)
 
-
-
 @runtime_checkable
 class QueryEmbedder(Protocol):
     """与 TextEmbeddingService 对齐（3-③）。"""
@@ -47,16 +48,13 @@ class QueryEmbedder(Protocol):
     def available(self) -> bool: ...
     async def embed(self, texts: Sequence[str]) -> list[list[float]]: ...
 
-
 @runtime_checkable
 class VectorSearcher(Protocol):
     async def search(self, query_vector: list[float], k: int, kb_ids: Sequence[str]) -> Sequence[Any]: ...
 
-
 @runtime_checkable
 class FtsSearcher(Protocol):
     async def search(self, query: str, k: int, kb_ids: Sequence[str]) -> Sequence[Any]: ...
-
 
 @runtime_checkable
 class RerankerLike(Protocol):

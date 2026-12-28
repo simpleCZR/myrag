@@ -1,16 +1,15 @@
-"""rerank 门控的核心：只重排不丢结果；任何异常 → RerankError，由调用方降级。"""
+"""rerank 门控的核心：只重排不丢结果；任何异常 → RerankError，由调用方降级。
+送去重排的文本带标题路径：reranker 和向量索引看到的是同一段话。"""
 from __future__ import annotations
 
 import math
 from collections.abc import Sequence
 from dataclasses import replace
 
-from app.core.rag.retriever.base import RerankerLike, SearchHit
-
+from app.core.rag.retriever.base import RerankerLike, SearchHit, hit_text
 
 class RerankError(RuntimeError):
     pass
-
 
 async def apply_rerank(reranker: RerankerLike, query: str, hits: Sequence[SearchHit],
                       *, top_n: int | None = None) -> list[SearchHit]:
@@ -19,7 +18,7 @@ async def apply_rerank(reranker: RerankerLike, query: str, hits: Sequence[Search
     if top_n is not None and top_n < 1:
         raise ValueError("top_n 必须 >= 1")
     try:
-        ranked = await reranker.rerank(query, [h.content for h in hits])
+        ranked = await reranker.rerank(query, [hit_text(h) for h in hits])
     except Exception as e:                               # noqa: BLE001
         raise RerankError(f"rerank 调用失败: {type(e).__name__}: {e}") from e
 

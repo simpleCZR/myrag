@@ -314,19 +314,24 @@ class Recycle(Base):
     __table_args__ = (_tenant_not_empty(),)
 
 def _sync_content_seg(target: Chunk, is_insert: bool) -> None:
-    """content_seg 永远由 content 派生（jieba 分词，方案 B）；与行写入同一事务。"""
-    if not is_insert and not get_history(target, "content").has_changes():
-        return                                       # 本次 content 没变，不重算
-    from app.core.rag.segment import segment          # 延迟导入：避免 db ↔ rag 的导入环
-    target.content_seg = " ".join(segment(target.content or ""))
+    """content_seg 永远由 content 和标题路径派生（jieba 分词，方案 B）；与行写入同一事务。
 
+    标题路径进索引：问「年假谁批」能命中正文里没有「年假」二字、但属于年假一节的子块。
+    正文或 metadata 任一变化都重算；父块的 tsv 恒为空，算出来也不进索引。"""
+    if not is_insert and not any(get_history(target, attr).has_changes()
+                                 for attr in ("content", "metadata_")):
+        return                                       # 本次没变，不重算
+    from app.core.rag.segment import segment          # 延迟导入：避免 db ↔ rag 的导入环
+    from app.core.rag.chunking.base import index_text
+    header = (target.metadata_ or {}).get("header_path") or ""
+    target.content_seg = " ".join(segment(index_text(header, target.content or "")))
 
 @event.listens_for(Chunk, "before_insert")
 def _chunk_content_seg_insert(mapper, connection, target: Chunk) -> None:
     _sync_content_seg(target, True)
 
-
 @event.listens_for(Chunk, "before_update")
 def _chunk_content_seg_update(mapper, connection, target: Chunk) -> None:
     _sync_content_seg(target, False)
+
 

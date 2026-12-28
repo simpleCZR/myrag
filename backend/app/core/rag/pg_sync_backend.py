@@ -1,6 +1,6 @@
 """SyncStep.FTS 的后端：把子块写成 PG chunks 行。
 
-- tsv 是生成列，content_seg 由 Chunk 的监听器从 content 派生，与行写入同一事务
+- tsv 是生成列，content_seg 由 Chunk 的监听器从 content 和标题路径派生，与行写入同一事务
 - 一行为准：同 id 再写 = 更新这一行，不新增
 - tenant_id 由 session_scope 盖章，RLS 会话变量也由它设置
 """
@@ -13,6 +13,7 @@ from sqlalchemy import delete, select
 
 from app.core.db import session_scope
 from app.core.db.models import Chunk, ChunkType
+from app.core.rag.chunking.base import format_header
 from app.core.rag.consistency import ChunkWrite, SyncBackend
 from sqlalchemy.exc import IntegrityError
 
@@ -26,7 +27,10 @@ def _u(value) -> uuid.UUID:
     return uuid.UUID(str(value))
 
 def fill_row(row: Chunk, w: ChunkWrite) -> Chunk:
-    """把一次写入落到 Chunk 行上。纯函数，不碰数据库。"""
+    """把一次写入落到 Chunk 行上。纯函数，不碰数据库。
+
+    content 是干净的正文；header_path 进 metadata，由监听器并进 content_seg。没有标题的块不写这个键，
+    metadata 只剩 kb_id。"""
     start, end = _req(w.metadata, "text_offset", w)
     row.chunk_type = ChunkType(w.metadata.get("chunk_type", "text"))
     row.kind = w.metadata.get("kind", "child")
@@ -38,10 +42,14 @@ def fill_row(row: Chunk, w: ChunkWrite) -> Chunk:
     row.page_end = _req(w.metadata, "page_end", w)
     row.text_offset = start
     row.text_length = end - start
-    row.metadata_ = {"kb_id": _req(w.metadata, "kb_id", w)}
+    row.metadata_ = _row_metadata({"kb_id": _req(w.metadata, "kb_id", w)}, w.metadata.get("header_path"))
     row.vector_id = str(w.id)
     return row
 
+def _row_metadata(base: dict, header_path: str | None) -> dict:
+    if header_path:
+        base["header_path"] = header_path
+    return base
 
 class PgChunkSyncBackend:
     def __init__(self, tenant_id: str) -> None:
@@ -84,7 +92,7 @@ class PgChunkSyncBackend:
             return [str(i) for i in rows]
 
     async def replace_parents(self, doc_id: str, parents: Sequence) -> int:
-        """整篇替换父块行。父块只落 PG，不进 FTS 和向量库；content_seg 由 Chunk 监听器派生。"""
+        """整篇替换父块行。父块只落 PG，不进 FTS 和向量库。"""
         for c in parents:
             if c.id is None:
                 raise ValueError("父块缺 id：必须先 TextChunker.build_ids")
@@ -97,5 +105,5 @@ class PgChunkSyncBackend:
                     seq=c.seq, content=c.content, token_count=len(c.content),
                     page_no=c.page_no[0], page_end=c.page_no[1],
                     text_offset=c.text_offset[0], text_length=c.text_offset[1] - c.text_offset[0],
-                    metadata_={}))
+                    metadata_=_row_metadata({}, format_header(c.header_path))))
             return len(parents)

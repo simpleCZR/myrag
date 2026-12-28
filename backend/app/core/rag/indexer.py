@@ -2,6 +2,7 @@
 
 - 本模块只编排：解析交给 Loader，切分交给 TextChunker，向量交给 TextEmbeddingService，
   落库交给 sync_chunks 和两个写后端。
+- 向量化的文本带标题路径（index_text），chunks.content 不带：检索时靠标题命中，展示时看干净正文。
 - 重写已有文档：先取旧子块 id 交给 deletes，再写新子块。同位置换了内容会得到新 id，
   不先删会撞 (doc_id, kind, seq) 唯一约束。旧 id 里与本次写入相同的要排除掉，
   否则 normalize_plan 会把这些子块删了却不再写回。
@@ -20,6 +21,7 @@ from sqlalchemy import select, update
 from app.core.db import session_scope
 from app.core.db.models import DocStatus, Document, KnowledgeBase
 from app.core.rag.chunking import ChunkConfig, TextChunker
+from app.core.rag.chunking.base import format_header, index_text
 from app.core.rag.consistency import RETRYABLE, SyncReport, SyncStep, sync_chunks
 from app.core.rag.embedders.service import TextEmbeddingService
 from app.core.rag.embedders.vector_backend import VectorSyncBackend
@@ -31,14 +33,11 @@ from app.core.rag.loaders.base import Loader
 class IndexingError(Exception):
     """入库前置条件不满足，文档落 failed。"""
 
-
 class EmptyDocument(IndexingError):
     pass
 
-
 class ModelVersionMismatch(IndexingError):
     pass
-
 
 @dataclass
 class IndexResult:
@@ -53,7 +52,6 @@ class IndexResult:
     def ok(self) -> bool:
         return self.status is DocStatus.indexed
 
-
 def failed_items_from(report: SyncReport) -> list[dict]:
     """没到终态的 chunk × 步骤 → documents.failed_items 条目。"""
     items = []
@@ -64,14 +62,12 @@ def failed_items_from(report: SyncReport) -> list[dict]:
                               "reason": report.errors.get(step, outcome.value), "retry_count": 0})
     return items
 
-
 def _error_text(report: SyncReport) -> str:
     parts = [f"{step.value}: {msg}" for step, msg in report.errors.items()]
     for step, outcome in report.delete_outcomes.items():
         if outcome in RETRYABLE:
             parts.append(f"{step.value}: 旧子块删除未完成")
     return "；".join(parts)
-
 
 async def set_status(tenant_id: str, doc_id: str, status: DocStatus, error_msg: str = "",
                      failed_items: list | None = None) -> None:
@@ -80,7 +76,6 @@ async def set_status(tenant_id: str, doc_id: str, status: DocStatus, error_msg: 
             update(Document).where(Document.id == uuid.UUID(doc_id))
             .values(status=status, error_msg=error_msg,
                     failed_items=failed_items if failed_items is not None else []))
-
 
 class DocumentIndexer:
     def __init__(self, *, loader: Loader, embedder: TextEmbeddingService, object_store,
@@ -110,6 +105,7 @@ class DocumentIndexer:
                 raise EmptyDocument("解析后无内容：loader 没有产出任何文本 block")
 
             await set_status(tenant_id, doc_id, DocStatus.indexing)
+
             chunker = TextChunker(self._cfg)
             parents, children = chunker.split(blocks)
             chunker.build_ids(doc_id, parents + children)
@@ -117,7 +113,8 @@ class DocumentIndexer:
 
             pg = PgChunkSyncBackend(tenant_id)
             await pg.replace_parents(doc_id, parents)              # 父块只落 PG
-            vectors = await self._embedder.embed([c.content for c in children])
+            vectors = await self._embedder.embed(                    # 向量化带标题路径的文本
+                [index_text(c.header_path, c.content) for c in children])
             writes = build_chunk_writes(doc_id, str(kb_id), children, vectors)
             current = {w.id for w in writes}
             old_ids = [i for i in await pg.child_ids(doc_id) if i not in current]
@@ -127,6 +124,7 @@ class DocumentIndexer:
                 backends[SyncStep.VECTOR] = VectorSyncBackend(self._vector_store, self._embedder.model_ver)
             report = await sync_chunks(doc_id, writes, old_ids, backends,
                                        max_attempts=self._max_attempts, sleep=self._sleep)
+
             res.status, res.error_msg = report.doc_status, _error_text(report)
             res.failed_items = failed_items_from(report)
         except Exception as e:  # noqa: BLE001 —— 入库失败必须落状态，不能让文档卡在中间状态
