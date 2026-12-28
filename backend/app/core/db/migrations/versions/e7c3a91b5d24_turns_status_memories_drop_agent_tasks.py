@@ -61,7 +61,7 @@ def upgrade() -> None:
     # add_column does not create enum types: create them first
     postgresql.ENUM("running", "waiting_user", "completed", "failed", "cancelled",
                 name="turn_status").create(op.get_bind(), checkfirst=True)
-    postgresql.ENUM("final", "forced", "interrupted",
+    postgresql.ENUM("final", "forced", "interrupted", "failed", "cancelled",
                 name="turn_stop_reason").create(op.get_bind(), checkfirst=True)
     op.add_column("turns", sa.Column(
         "status", sa.Enum(*_TURN_STATUS, name="turn_status"), nullable=False, server_default="running"))
