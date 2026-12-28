@@ -32,9 +32,9 @@ _SENT_END = ("。", "！", "？", "；", ";")
 
 
 def decode(data: bytes) -> str:
-    for enc in ("utf-8-sig", "gb18030"):          # 先去 BOM；Windows 上中文文件常见 GBK 系编码
+    for enc in ("utf-8-sig", "gb18030"):
         try:
-            return data.decode(enc)
+            return data.decode(enc).replace("\r\n", "\n").replace("\r", "\n")
         except UnicodeDecodeError:
             continue
     raise ValueError("无法解码文本文件：既不是 UTF-8 也不是 GB18030")
