@@ -13,13 +13,16 @@ from app.api.routes import chat as chat_routes
 from app.api.security import Principal, issue_token
 from app.core.config.constants import ErrorCode, SSEEvent
 from app.core.db.models import TurnRoute
+from app.core.rag.question_transform.condense import CONDENSE_SYSTEM
 from app.core.rag.retriever import RetrievalUnavailable, SearchHit
 from app.core.services import chat as chat_service
 
 TOKEN = issue_token(Principal(user_id="u1", tenant_id="t1", role="readonly"))
 KB = uuid.uuid4()
+REWRITTEN = "独立后的检索问题"
 PLAN = chat_service.TurnPlan(turn_id=uuid.uuid4(), session_id=uuid.uuid4(), trace_id="trace-1",
                              history=(("上一问", "上一答"),))
+RERANK_DOWN = {"reason": "rerank_unavailable: 未配置 reranker", "fallback": "rrf_order"}
 
 
 class FakeRetriever:
@@ -37,15 +40,19 @@ class FakeRetriever:
 
 
 class FakeLLM:
+    """收到改写提示词时回合法 JSON（可改成别的来模拟不合契约）；其余按生成处理，吐两段。"""
+
     def __init__(self, error=None):
         self.error, self.messages = error, None
+        self.condense_reply = json.dumps({"query": REWRITTEN}, ensure_ascii=False)
 
     async def chat_stream(self, messages, **kw):
         self.messages = messages
         if self.error:
             raise self.error
-        yield "回答"
-        yield "第一段"
+        pieces = [self.condense_reply] if messages[0]["content"] == CONDENSE_SYSTEM else ["回答", "第一段"]
+        for piece in pieces:
+            yield piece
 
 
 def make_app() -> FastAPI:
@@ -59,7 +66,7 @@ def make_app() -> FastAPI:
 async def post(json: dict):
     async with AsyncClient(transport=ASGITransport(app=make_app()), base_url="http://test") as client:
         return await client.post("/api/v1/chat", json=json,
-                                  headers={"Authorization": f"Bearer {TOKEN}"})
+                                 headers={"Authorization": f"Bearer {TOKEN}"})
 
 
 def parse_sse(text: str) -> list[tuple[str, dict]]:
@@ -118,11 +125,11 @@ async def test_stream_event_order_and_prompt(wired):
     events = parse_sse(r.content.decode("utf-8"))
     assert [name for name, _ in events] == ["citation", "citation", "degraded", "token", "token", "turn_end"]
     assert events[0][1] == {"type": "text", "chunk_id": "c1", "doc_id": "d1", "page": 3}
-    assert events[2][1] == {"reason": "rerank_unavailable: 未配置 reranker", "fallback": "rrf_order"}
+    assert events[2][1] == RERANK_DOWN
     end = events[-1][1]
     assert (end["turn_id"], end["session_id"], end["token_out"]) == (str(PLAN.turn_id), str(PLAN.session_id), 1)
 
-    assert wired.retriever.calls == [("问题", [str(KB)])]           # 检索只查这个库
+    assert wired.retriever.calls == [(REWRITTEN, [str(KB)])]     # 检索用的是改写后的问题，只查这个库
     roles = [m["role"] for m in wired.llm.messages]
     assert roles == ["system", "user", "assistant", "user"]        # 历史轮在前，本轮在后
     last = wired.llm.messages[-1]["content"]
@@ -134,16 +141,33 @@ async def test_stream_event_order_and_prompt(wired):
     assert fields["answer"] == "回答第一段" and fields["route"] is TurnRoute.rag
     assert len(fields["citations"]) == 2 and "retrieval" not in str(fields["degraded"])
     assert [name for name, _ in fields["spans"]] == ["retrieve", "generate"]
+    assert fields["spans"][0][1]["rewritten"] is True
+
+
+async def test_condense_failure_uses_original_query(wired):
+    wired.llm.condense_reply = "回答第一段"                     # 不合契约：模型没有按 JSON 输出
+    events = parse_sse((await post({"query": "问题", "kb_id": str(KB)})).content.decode("utf-8"))
+    assert [name for name, _ in events] == ["citation", "citation", "degraded", "degraded", "token", "token",
+                                           "turn_end"]
+    assert events[3][1] == {"reason": "condense_failed: 输出不合契约", "fallback": "original_query"}
+    assert wired.retriever.calls == [("问题", [str(KB)])]        # 回退原问题直查
+    fields = wired.saved[0][2]
+    assert fields["spans"][0][1]["rewritten"] is False
+    assert fields["degraded"][-1] == "condense_failed: 输出不合契约"
 
 
 async def test_llm_failure_falls_back_to_raw_chunks(wired):
     wired.llm.error = RuntimeError("boom")
     events = parse_sse((await post({"query": "问题", "kb_id": str(KB)})).content.decode("utf-8"))
-    assert [name for name, _ in events] == ["citation", "citation", "degraded", "degraded", "token", "turn_end"]
-    assert events[3][1] == {"reason": "生成失败", "fallback": "raw_chunks"}
-    assert events[4][1]["text"].startswith("模型暂时不可用") and "文档内容甲" in events[4][1]["text"]
+    assert [name for name, _ in events] == ["citation", "citation", "degraded", "degraded", "degraded", "token",
+                                           "turn_end"]
+    assert events[2][1] == RERANK_DOWN
+    assert events[3][1] == {"reason": "condense_failed: RuntimeError: boom", "fallback": "original_query"}
+    assert events[4][1] == {"reason": "生成失败", "fallback": "raw_chunks"}
+    text = events[5][1]["text"]
+    assert text.startswith("模型暂时不可用") and "文档内容甲" in text
     fields = wired.saved[0][2]
-    assert fields["answer"] == events[4][1]["text"]
+    assert fields["answer"] == text
     assert fields["degraded"][-1].startswith("generation_failed: RuntimeError")
 
 

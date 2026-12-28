@@ -1,5 +1,6 @@
-"""聊天服务（§3.1 语义问答，本步只走直路）：
+"""聊天服务（§3.1 语义问答）：
 start_turn 建会话、取历史、占一轮号；build_retriever 按配置装检索器；run_turn 出事件流，结束时落库。
+有历史时检索前先把追问改写成独立问题（1-6 condense），失败回退原问题（红线 15）。
 错误约定：开轮阶段的业务拒绝抛 ChatError（路由转成统一错误包）；流开始以后的故障一律发 SSE 事件，
 因为那时响应头已经发出，再抛异常前端只会看到半截流。"""
 from __future__ import annotations
@@ -8,7 +9,8 @@ import asyncio
 import logging
 import time
 import uuid
-from collections.abc import AsyncIterator
+
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 
 from sqlalchemy import func, select, update
@@ -20,8 +22,10 @@ from app.core.db import session_scope
 from app.core.db.models import ChatSession, Trace, Turn
 from app.core.models import factory
 from app.core.rag.embedders.service import TextEmbeddingService
+
 from app.core.rag.gpu_manager import get_gpu_manager
 from app.core.rag.prompt_assembler import build_messages, fallback_answer
+from app.core.rag.question_transform import condense_query
 from app.core.rag.retriever import HybridRetriever, RetrievalUnavailable, SearchHit
 from app.core.rag.retriever.fts import PGFtsSearch
 
@@ -57,6 +61,7 @@ class TurnPlan:
 async def start_turn(tenant_id: str, *, user_id: uuid.UUID | None, session_id: uuid.UUID | None,
                      query: str) -> TurnPlan:
     """开一轮：没给 session_id 就建会话（标题取问题前 50 字）；取最近几轮历史；写一条 answer 为空的 turn。"""
+
     async with session_scope(tenant_id) as session:
         if session_id is None:
             chat_session = ChatSession(user_id=user_id, title=query[:50])
@@ -110,7 +115,8 @@ def _span(name: str, started: float, **data) -> tuple[str, dict]:
 
 
 def _fallback_label(reason: str) -> str:
-    for key, label in (("vector", "fts_only"), ("fts", "vector_only"), ("rerank", "rrf_order")):
+    for key, label in (("vector", "fts_only"), ("fts", "vector_only"), ("rerank", "rrf_order"),
+                       ("condense", "original_query")):
         if reason.startswith(key):
             return label
     return "none"
@@ -129,9 +135,16 @@ def _citations(hits: list[SearchHit]) -> list[dict]:
     return out
 
 
-
 def _estimate(text: str) -> int:
     return max(1, len(text) // 3)             # 拿不到真实用量时的粗估，只用于看板
+
+
+async def _search_query(query: str, history: Sequence[tuple[str, str]], llm) -> tuple[str, str | None]:
+    """检索用的问题（1-6 condense）：开关开且有历史才改写；返回 (检索问题, 改写失败原因或 None)。
+    开关关或无模型不记降级——那是配置意图，不是故障。"""
+    if not history or llm is None or not get_settings().degrade.enable_query_rewrite:
+        return query, None
+    return await condense_query(query, history, llm)
 
 
 async def _persist(tenant_id: str, plan: TurnPlan, *, answer: str, route: str, degraded: list[str],
@@ -164,8 +177,11 @@ async def run_turn(plan: TurnPlan, *, tenant_id: str, query: str, kb_id: uuid.UU
             try:
                 if retriever is None:
                     raise RetrievalUnavailable("检索器未配置")
-                result = await retriever.retrieve(query, kb_ids=[str(kb_id)])
+                search_query, rewrite_reason = await _search_query(query, plan.history, llm)
+                result = await retriever.retrieve(search_query, kb_ids=[str(kb_id)])
                 hits, degraded = list(result.hits), list(result.degraded)
+                if rewrite_reason:  # 改写失败回退原问题，记降级（红线 15）
+                    degraded.append(rewrite_reason)
             except RetrievalUnavailable as e:
                 degraded.append(f"retrieval_failed: {e}")
                 spans.append(_span("retrieve", started, error=str(e)))
@@ -178,7 +194,8 @@ async def run_turn(plan: TurnPlan, *, tenant_id: str, query: str, kb_id: uuid.UU
                                                   "session_id": str(plan.session_id),
                                                   "token_in": 0, "token_out": 0})
                 return
-            spans.append(_span("retrieve", started, hits=len(hits), degraded=list(degraded)))
+            spans.append(_span("retrieve", started, hits=len(hits), rewritten=search_query != query,
+                               degraded=list(degraded)))
             citations = _citations(hits)
             for citation in citations:
                 yield _event(SSEEvent.CITATION, citation)
