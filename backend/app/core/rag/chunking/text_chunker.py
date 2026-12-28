@@ -6,8 +6,12 @@
 规则：
 - 分节：遇到标题开新的一节，header_path 是从文档一级标题到当前标题的路径（层级由 loader 给）
 - 父块：一节内按 block 贪心装到 ≤ parent_size，不跨标题；单个 block 超长时才在它内部按句子切，
-  超长单句才硬切。同一节切出的父块共用 header_path
-- 子块：在父块内按句子（。！？!?；;\\n）贪心装到 ≤ child_size
+  超长单句才硬切。同一节切出的父块共用 header_path。父块带标题原文：它是文档全文的一段，
+  命中子块后取出来给模型看，但不进任何索引
+- 子块：只从一节的正文 block 切，标题原文不进子块。标题信息在 header_path 里随元数据进索引；
+  向量化和全文索引的文本由 index_text(header_path, content) 拼出，标题只出现一次。
+  只有标题、没有正文的小节不产生子块，父块照常保留
+- 子块在父块正文内按句子（。！？!?；;\n）贪心装到 ≤ child_size
 - 占位符 [[TABLE:x]] / [[FIG:x]] 原样保留在 content，并记录偏移
 - id = hash(doc_id + text_offset 起点 + content)（红线 11，upsert 幂等）
 """
@@ -26,7 +30,6 @@ _PH_RE = re.compile(r"\[\[(TABLE|FIG):([^\]]+?)\]\]")
 def document_text(blocks: Sequence[dict], sep: str = "\n\n") -> str:
     return sep.join((b.get("text") or "") for b in blocks)
 
-
 def _spans(blocks: Sequence[dict], sep: str) -> tuple[str, list[tuple[int, int, int]], list[dict]]:
     """返回 (全文, [(block_start, block_end, page_no)], 留下来的 block)。空 block 跳过，两个列表一一对齐。"""
     parts, spans, kept, pos = [], [], [], 0
@@ -42,10 +45,8 @@ def _spans(blocks: Sequence[dict], sep: str) -> tuple[str, list[tuple[int, int, 
         pos += len(text)
     return sep.join(parts), spans, kept
 
-
 def _hard_windows(start: int, end: int, size: int) -> list[tuple[int, int]]:
     return [(s, min(s + size, end)) for s in range(start, end, size)]
-
 
 def _pack(units: list[tuple[int, int]], size: int, overlap: int) -> list[tuple[int, int]]:
     """把区间贪心装成 ≤ size 的窗口。超长单元先硬切。overlap 时新窗口起点回退到单元边界。"""
@@ -53,7 +54,6 @@ def _pack(units: list[tuple[int, int]], size: int, overlap: int) -> list[tuple[i
     for s, e in units:
         split.extend(_hard_windows(s, e, size) if e - s > size else [(s, e)])
     split.sort()
-
     windows: list[tuple[int, int]] = []
     cur_s = cur_e = None
     for s, e in split:
@@ -72,13 +72,11 @@ def _pack(units: list[tuple[int, int]], size: int, overlap: int) -> list[tuple[i
         windows.append((cur_s, cur_e))
     return windows
 
-
 def _units(full: str, bs: int, be: int, size: int) -> list[tuple[int, int]]:
     """父块的打包单位：block 本身；单个 block 超长时降到句子。"""
     if be - bs <= size:
         return [(bs, be)]
     return [(bs + m.start(), bs + m.end()) for m in _SENT_RE.finditer(full[bs:be]) if m.end() > m.start()]
-
 
 def _sections(kept: Sequence[dict]) -> list[tuple[int, int, tuple[str, ...]]]:
     """按标题把 block 下标分节：[(起始 block, 结束 block, header_path)]。"""
@@ -111,34 +109,30 @@ class TextChunker:
         full, spans, kept = _spans(blocks, cfg.block_sep)
         parents: list[Chunk] = []
         children: list[Chunk] = []
-
         for sec_start, sec_end, path in _sections(kept):
-            units = sorted(u for i in range(sec_start, sec_end)
-                           for u in _units(full, *spans[i][:2], cfg.parent_size))
-            for s, e in _pack(units, cfg.parent_size, 0):      # 父块不重叠
+            body = [i for i in range(sec_start, sec_end) if kept[i].get("type") != "heading"]
+            units = sorted(u for i in range(sec_start, sec_end) for u in _units(full, *spans[i][:2], cfg.parent_size))
+            child_units = sorted(u for i in body for u in _units(full, *spans[i][:2], cfg.child_size))
+            for s, e in _pack(units, cfg.parent_size, 0):                 # 父块不重叠
                 pc = Chunk(seq=len(parents), content=full[s:e], text_offset=(s, e),
                            page_no=(self._page(spans, s), self._page(spans, e - 1)),
                            placeholders=self._ph(full[s:e], 0), header_path=path)
                 parents.append(pc)
-                children.extend(self._children(full, spans, pc))
-
+                inside = [(u_s, u_e) for u_s, u_e in child_units if s <= u_s and u_e <= e]
+                children.extend(self._children(full, spans, pc, inside))
         for i, c in enumerate(children):                 # 子块 seq 在整个文档内唯一（uq_chunks_doc_kind_seq）
             c.seq = i
         return parents, children
 
-    def _children(self, full: str, spans, pc: Chunk) -> list[Chunk]:
+    def _children(self, full: str, spans, pc: Chunk, units: list[tuple[int, int]]) -> list[Chunk]:
+        """把父块范围内的正文单元装成子块。units 为空（只有标题的小节）就不出子块。"""
         cfg = self.cfg
-        sents = [(m.start(), m.end()) for m in _SENT_RE.finditer(pc.content) if m.end() > m.start()]
-        base = pc.text_offset[0]
-        out = []
-        for s, e in _pack(sents, cfg.child_size, cfg.child_overlap):
-            content = pc.content[s:e]
-            out.append(Chunk(seq=len(out), content=content,
-                            text_offset=(base + s, base + e),
-                            page_no=(self._page(spans, base + s), self._page(spans, base + e - 1)),
-                            parent_seq=pc.seq,
-                            placeholders=self._ph(content, 0),
-                            header_path=pc.header_path))
+        out: list[Chunk] = []
+        for s, e in _pack(units, cfg.child_size, cfg.child_overlap):
+            content = full[s:e]
+            out.append(Chunk(seq=len(out), content=content, text_offset=(s, e),
+                            page_no=(self._page(spans, s), self._page(spans, e - 1)),
+                            parent_seq=pc.seq, placeholders=self._ph(content, 0), header_path=pc.header_path))
         return out
 
     @staticmethod

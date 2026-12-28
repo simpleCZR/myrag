@@ -103,11 +103,14 @@ def test_sections_follow_headings_and_carry_header_path():
           heading("病假", 2), {"type": "paragraph", "text": "病假要交证明。", "page_no": 1}]
     parents, children = TextChunker(ChunkConfig(parent_size=40, child_size=50)).split(bl)
     assert [p.header_path for p in parents] == [("员工手册",), ("员工手册", "年假"), ("员工手册", "病假")]
-    assert parents[1].content == "年假\n\n年假十五天。"                  # 标题行是父块的一部分
-    assert {c.parent_seq for c in children} == {0, 1, 2}
-    assert all(c.header_path == parents[c.parent_seq].header_path for c in children)
+    assert parents[1].content == "年假\n\n年假十五天。"                  # 父块带标题原文
+    assert [(c.parent_seq, c.content, c.header_path) for c in children] == [
+        (0, "总则正文。", ("员工手册",)),                                   # 子块是纯正文，标题只在 header_path
+        (1, "年假十五天。", ("员工手册", "年假")), (2, "病假要交证明。", ("员工手册", "病假"))]
     full = document_text(bl)
-    assert all(full[s:e] == p.content for p in parents for s, e in [p.text_offset])   # 父块仍然首尾相接覆盖全文
+    assert all(full[s:e] == p.content for p in parents for s, e in [p.text_offset])   # 父块仍然覆盖全文
+    assert all(parents[c.parent_seq].text_offset[0] <= c.text_offset[0]
+               < c.text_offset[1] <= parents[c.parent_seq].text_offset[1] for c in children)
 
 def test_long_section_splits_at_sentence_boundary_keeps_header():
     body = "。".join(f"规则{i}" for i in range(40)) + "。"                 # 190 字，超过 parent 60
