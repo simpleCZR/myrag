@@ -127,7 +127,8 @@ async def tool_node(state: AgentState, config: RunnableConfig) -> dict:
                 content = await asyncio.wait_for(tool.ainvoke(args, config), cfg.node_timeout_seconds)
         except AskUserRequested as e:
             if call_id in index:
-                steps[index[call_id]] = {**steps[index[call_id]], "status": ToolCallStatus.ok}
+                steps[index[call_id]] = {**steps[index[call_id]], "status": ToolCallStatus.ok,
+                                       "result": e.question[:STEP_RESULT_CHARS]}
             return {"messages": [AIMessage(content=e.question)], "steps": steps,
                     "stop_reason": StopReason.final, "route": TurnRoute.clarify}
         except KeyError:

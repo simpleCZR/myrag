@@ -116,6 +116,7 @@ def test_tool_node_runs_readonly_tool_and_marks_ok(env):
     out = asyncio.run(nodes.tool_node(_call_state(), {}))
     assert isinstance(out["messages"][0], ToolMessage) and out["messages"][0].content == "命中:q"
     assert out["steps"][0]["status"] == ToolCallStatus.ok
+    assert out["steps"][0]["result"] == "命中:q" and out["steps"][0]["error"] is None
 
 
 def test_tool_node_failure_is_text_for_model(env):
@@ -125,6 +126,7 @@ def test_tool_node_failure_is_text_for_model(env):
     registry.register_structured("boom", "炸", EmptyArgs, coroutine=boom, side_effect=False)
     out = asyncio.run(nodes.tool_node(_call_state("boom", {}), {}))
     assert out["steps"][0]["status"] == ToolCallStatus.failed and "ValueError" in out["messages"][0].content
+    assert "ValueError" in out["steps"][0]["error"] and out["steps"][0]["result"] is None
 
 
 def test_tool_node_timeout(env):
@@ -142,6 +144,7 @@ def test_ask_user_ends_turn_as_clarify(env):
     assert out["stop_reason"] == StopReason.final and out["route"] == TurnRoute.clarify
     assert out["messages"][0].content == "哪个库？"      # 答案 = 最后一条 AIMessage
     assert out["steps"][0]["status"] == ToolCallStatus.ok
+    assert out["steps"][0]["result"] == "哪个库？"
 
 
 def test_write_tool_is_never_executed_here(env):

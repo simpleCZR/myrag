@@ -23,10 +23,13 @@ STATUS_BY_STOP = {
 
 
 def turn_status(stop_reason: str | None) -> TurnStatus:
-    """stop_reason → turns.status。没写 stop_reason 一律 failed（fail closed：异常退出不能留成 running）。"""
+    """stop_reason → turns.status。没写或不是合法值一律 failed（fail closed：异常退出不能留成 running）。"""
     if stop_reason is None:
         return TurnStatus.failed
-    return STATUS_BY_STOP.get(StopReason(stop_reason), TurnStatus.failed)
+    try:
+        return STATUS_BY_STOP.get(StopReason(stop_reason), TurnStatus.failed)
+    except ValueError:                      # 库里/状态里出现枚举外的值：按失败处理，不让它留成 running
+        return TurnStatus.failed
 
 
 def answer_of(messages) -> str:
