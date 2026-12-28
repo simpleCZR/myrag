@@ -9,8 +9,10 @@ def test_prompt_has_version_and_body():
     assert "---" not in text and "ask_user" in text
 
 
-def test_recursion_limit_formula():
-    assert limits.recursion_limit(5) == 21          # 3 * max_steps + 6
+def test_recursion_limit_lives_in_settings():
+    from app.core.config.settings import AgentConfig
+    assert AgentConfig(max_steps=5).recursion_limit == 21          # 3 * max_steps + 6，唯一事实源
+    assert not hasattr(limits, "recursion_limit")                   # 不许出现第二个家（§1.5）
 
 
 def test_finalize_on_step_cap():
