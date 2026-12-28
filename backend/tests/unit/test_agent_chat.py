@@ -73,9 +73,11 @@ async def test_read_tool_loop_events_and_single_persist(env):
     assert _names(events) == ["step", "tool_call", "step", "tool_result", "token", "turn_end"]   # 最终作答不带 tool_calls，翻译器不再发 step
     assert events[4]["data"] == {"text": "正式"}                                   # 只发 answer_model 的回答，不带决策模型的草稿
     assert events[0]["data"] == {"index": 0, "max_steps": 5}                      # 首个事件先发 step
-    assert events[1]["data"]["name"] == "knowledge_search" and "args" in events[1]["data"]
+    assert events[1]["data"]["name"] == "knowledge_search" and events[1]["data"]["args_masked"] == {"query": "q", "kb_id": "k"}
     assert events[3]["data"]["status"] == ToolCallStatus.ok
-    assert events[-1]["data"]["turn_id"] == TID and set(events[-1]["data"]) == {"turn_id", "session_id", "token_in", "token_out"}
+    tail = events[-1]["data"]
+    assert tail["turn_id"] == TID and set(tail) == {"turn_id", "session_id", "token_in", "token_out", "steps", "tools_used", "stop_reason", "route"}
+    assert tail["steps"] == 1 and tail["tools_used"] == ["knowledge_search"] and tail["stop_reason"] == StopReason.final and tail["route"] == "rag"
     assert len(memory_saved) == 1 and memory_saved[0][1]["stop_reason"] == StopReason.final
     assert run_saved == []                                                        # 正常收尾只由 memory_node 落库
 
@@ -88,6 +90,7 @@ async def test_write_tool_suspends_with_interrupt_event(env):
     assert _names(events) == ["step", "tool_call", "step", "interrupt"]
     assert events[-1]["data"]["name"] == "danger" and events[-1]["data"]["args_masked"] == {"target": "x"}
     assert "T" in events[-1]["data"]["expires_at"]                    # ISO 时间：等人批准的上限
+    assert events[-1]["data"]["reason"] == "approval_required"
     assert len(run_saved) == 1 and run_saved[0][0] == "t1" and memory_saved == []
     assert run_saved[0][1]["stop_reason"] == StopReason.interrupted   # → turns.status = waiting_user
     thread = agent_chat.thread_id_for("t1", TID, TID)
@@ -112,6 +115,7 @@ async def test_turn_timeout_forces_finalize(env):
     events = await _collect()
     assert _names(events) == ["step", "degraded", "turn_end"]
     assert events[1]["data"]["reason"] == agent_chat.TURN_TIMEOUT
+    assert events[-1]["data"]["stop_reason"] == StopReason.forced and events[-1]["data"]["steps"] == 0   # 一步没跑：steps=0
     assert len(run_saved) == 1 and run_saved[0][1]["stop_reason"] == StopReason.forced
     assert agent_chat.TURN_TIMEOUT in run_saved[0][1]["degraded_flags"] and run_saved[0][2] is None   # 触顶不是故障
     assert memory_saved == []

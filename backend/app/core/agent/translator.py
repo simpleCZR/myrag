@@ -8,7 +8,6 @@ from typing import Any
 
 from app.core.config.constants import SSEEvent
 
-ARGS_CHARS = 200          # tool_call.args：每个参数截断，给前端看够用
 PREVIEW_CHARS = 200       # tool_result.preview：结果/错误截断
 FINISHED = frozenset({"ok", "failed", "skipped"})
 
@@ -33,15 +32,14 @@ class Translator:
         if node == "agent":
             messages = update.get("messages") or []
             ai = messages[-1] if messages else None
+            masked = {s.get("call_id"): s.get("args_masked") or {} for s in steps}   # 参数只从 steps 取：节点已脱敏，原始 args 不出网
             for call in (getattr(ai, "tool_calls", None) or []):
                 call_id = call.get("id") or ""
                 if call_id in self._announced:
                     continue
                 self._announced.add(call_id)
-                args = call.get("args") or {}
                 out.append(event(SSEEvent.TOOL_CALL, {
-                    "call_id": call_id, "name": call["name"],
-                    "args": {k: v[:ARGS_CHARS] if isinstance(v, str) else v for k, v in args.items()}}))
+                    "call_id": call_id, "name": call["name"], "args_masked": masked.get(call_id, {})}))
             if ai is not None and getattr(ai, "tool_calls", None):
                 out.append(event(SSEEvent.STEP, {"index": len(steps), "max_steps": self.max_steps}))
         if node in ("tools", "approve", "finalize"):
@@ -60,4 +58,5 @@ class Translator:
     def on_interrupt(self, payload: dict) -> dict:
         """approve_node 挂起时的 __interrupt__ 载荷 → interrupt 事件（参数已由节点脱敏）。"""
         return event(SSEEvent.INTERRUPT, {"call_id": payload.get("call_id", ""), "name": payload.get("name", ""),
-                                          "args_masked": payload.get("args_masked", {})})
+                                          "args_masked": payload.get("args_masked", {}),
+                                          "reason": payload.get("type", "")})

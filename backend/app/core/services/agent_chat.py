@@ -52,8 +52,14 @@ def _event(name: str, data: dict) -> dict:
 
 
 def _turn_end(plan: TurnPlan, state: dict) -> dict:
-    return _event(SSEEvent.TURN_END, {"turn_id": str(plan.turn_id), "session_id": str(plan.session_id),
-                                      "token_in": state.get("token_in", 0), "token_out": state.get("token_out", 0)})
+    """turn_end 的九个键（§2.4）：steps 是步数，tools_used 是本轮调过的工具名（去重排序）。
+    stop_reason / route 给前端区分正常结束 / 触顶 / 失败；一步都没跑时 steps=0、tools_used=[]。"""
+    steps = state.get("steps") or []
+    return _event(SSEEvent.TURN_END, {
+        "turn_id": str(plan.turn_id), "session_id": str(plan.session_id),
+        "token_in": state.get("token_in", 0), "token_out": state.get("token_out", 0),
+        "steps": len(steps), "tools_used": sorted({s.get("name", "") for s in steps}),
+        "stop_reason": state.get("stop_reason"), "route": state.get("route")})
 
 
 def _expires_at() -> str:
