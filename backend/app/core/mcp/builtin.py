@@ -1,0 +1,125 @@
+"""内置工具（§3.5.2）：knowledge_search / list_knowledge_bases 只读，ask_user 无副作用。
+租户来自请求上下文（current_tenant，和 FTS 同一个 ContextVar）；知识库归属在 RLS 会话里查，
+查不到一律按「不存在」告诉模型，不泄露它是否属于别的租户（与 api.deps.kb_owned 同一原则；分层上 core 不 import api）。
+失败当文本返回给模型，让它改参数重试；ask_user 是唯一例外：抛 AskUserRequested，由 agent 工具节点转成中断（9-3）。
+正文截到 SNIPPET_CHARS：命中是给模型读的，不是给前端的。"""
+from __future__ import annotations
+
+import uuid
+
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+
+from app.core.db import current_tenant, session_scope
+from app.core.db.models import KnowledgeBase
+from app.core.mcp import tool_registry
+from app.core.rag.retriever import RetrievalUnavailable
+from app.core.rag.retriever.base import SearchHit, hit_text
+
+SNIPPET_CHARS = 400                      # 每条命中给模型看的正文上限
+
+
+class AskUserRequested(Exception):
+    """ask_user 的信号：携带要问用户的问题，由 agent 工具节点转成 interrupt。"""
+
+    def __init__(self, question: str) -> None:
+        super().__init__(question)
+        self.question = question
+
+
+class KnowledgeSearchArgs(BaseModel):
+    query: str = Field(description="检索问题；用自然语言，不要带命令")
+    kb_id: str = Field(description="知识库 id（uuid），来自 list_knowledge_bases 或用户指定")
+    top_k: int = Field(5, ge=1, le=20, description="返回条数")
+
+
+class ListKnowledgeBasesArgs(BaseModel):
+    pass                                  # 无参数；空模型也要给，schema 才完整
+
+
+class AskUserArgs(BaseModel):
+    question: str = Field(description="要问用户的问题，一句话，带上下文")
+
+
+NO_TENANT_MSG = "缺少租户上下文：工具只能在已登录的请求里调用"
+
+
+def _tenant() -> str | None:
+    """当前租户；上下文未设置返回 None，由调用方按「未登录」处理。"""
+    try:
+        return current_tenant()
+    except RuntimeError:
+        return None
+
+
+async def kb_visible(kb_id: str, tenant_id: str) -> bool:
+    """归属校验：RLS 会话里查得到 = 本租户的。别的租户的和不存在的同样返回 False。"""
+    try:
+        key = uuid.UUID(kb_id)
+    except ValueError:
+        return False
+    async with session_scope(tenant_id) as session:
+        row = (await session.execute(select(KnowledgeBase.id).where(KnowledgeBase.id == key))).first()
+    return row is not None
+
+
+async def knowledge_search(query: str, kb_id: str, top_k: int = 5) -> str:
+    tenant_id = _tenant()
+    if tenant_id is None:
+        return NO_TENANT_MSG
+    if not await kb_visible(kb_id, tenant_id):
+        return f"知识库不存在或无权访问: {kb_id}。先用 list_knowledge_bases 查可用知识库。"
+    from app.core.services.chat import build_retriever    # 延迟 import：chat 模块重，且避免循环
+    retriever = build_retriever(tenant_id)
+    if retriever is None:
+        return "知识库检索暂时不可用。"
+    try:
+        result = await retriever.retrieve(query, kb_ids=[kb_id], top_k=top_k)
+    except RetrievalUnavailable:
+        return "知识库检索暂时不可用（向量与关键词两路都失败）。"
+    except ValueError as e:
+        return f"参数无效: {e}"
+    if not result.hits:
+        return "没有检索到相关内容。可以换个说法，或确认知识库里有没有这部分内容。"
+    lines = []
+    for i, h in enumerate(result.hits, 1):
+        page = h.metadata.get("page_start", h.metadata.get("page_no"))
+        head = f"[{i}] doc_id={h.doc_id} chunk_id={h.id}"
+        if page is not None:
+            head += f" page={page}"
+        if h.metadata.get("header_path"):
+            head += f" section={h.metadata['header_path']}"
+        lines.append(head + "\n" + hit_text(h)[:SNIPPET_CHARS])
+    if result.degraded:
+        lines.append("degraded: " + ", ".join(result.degraded))   # 让模型知道结果可能偏弱
+    return "\n\n".join(lines)
+
+
+async def list_knowledge_bases() -> str:
+    tenant_id = _tenant()
+    if tenant_id is None:
+        return NO_TENANT_MSG
+    async with session_scope(tenant_id) as session:
+        rows = (await session.execute(
+            select(KnowledgeBase.id, KnowledgeBase.name).order_by(KnowledgeBase.name))).all()
+    if not rows:
+        return "当前租户还没有知识库。"
+    return "\n".join(f"{k} {name}" for k, name in rows)
+
+
+async def ask_user(question: str) -> str:
+    raise AskUserRequested(question)    # 正常不会返回：节点把异常转成中断
+
+
+def register_builtin_tools() -> list[str]:
+    """应用启动时调一次（幂等）：已登记的跳过。"""
+    specs = (
+        ("knowledge_search", "在指定知识库里做混合检索，返回带出处的片段", KnowledgeSearchArgs, knowledge_search),
+        ("list_knowledge_bases", "列出当前租户可用的知识库 id 和名称", ListKnowledgeBasesArgs, list_knowledge_bases),
+        ("ask_user", "信息不够、必须由用户决定时，向用户提一个问题并等待回答", AskUserArgs, ask_user),
+    )
+    for name, description, schema, fn in specs:
+        if name in tool_registry.names():
+            continue
+        tool_registry.register_structured(name, description, schema, coroutine=fn, side_effect=False)
+    return tool_registry.names()
