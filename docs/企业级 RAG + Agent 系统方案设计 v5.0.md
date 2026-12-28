@@ -1,5 +1,6 @@
 # 企业级 RAG + Agent 系统方案设计 v5.0
 > **对齐基线**：commit `144bd22` 之后的代码（`core/db/models.py`、`config/constants.py`、`config/settings.py`、`configs/models.yaml`、`models/factory.py` 逐条核过）。
+> **增量对齐**：`37ed42d`——§2.4 SSE 字段与接口、§3.5.1 图、§3.5.5 恢复路径按代码回写；其余章节仍以 `144bd22` 基线为准。
 > **文档只记决策、不变量、契约**；列定义、默认值、枚举、目录、依赖版本以代码为唯一事实源（附录 E）。
 >
 > 相对 v4.4：
@@ -174,8 +175,7 @@ reconcile：启动时把停在中间状态的文档重新入队；定期清到�
         → RRF → rerank(GPU 信号量串行) → [grade(默认关)] → 父块扩展 → 返回带引用的上下文
   memory_node 落 turn/tool_calls/trace → turn_end
 
-工具审批流（HITL）：agent_node 请求写工具 → interrupt() → SSE interrupt 事件 → 人批准/拒绝/超时
-        → Command(resume) → checkpoint 恢复 → tool_node 或 agent_node（被告知拒绝）；审批动作写 audit_logs
+工具审批流（HITL）：tool_node 遇写工具只记 pending_approval → approve_node interrupt() → SSE interrupt 事件 → 人批准/拒绝（POST /api/v1/chat/{turn_id}/approve，动作写 audit_logs）→ Command(resume) → checkpoint 恢复 approve_node：批准则由它执行工具（同一套节点超时），拒绝则记 skipped 并把原因作为观测交回 → agent_node
 ```
 
 ## 2.5 模型底座工厂与配置驱动换底座
@@ -259,7 +259,8 @@ reconcile: 启动时重入队中间状态；每日扫孤儿 → dry-run 报告 �
 | /api/v1/users | GET/POST/PATCH | — | 用户管理（RBAC） |
 | /api/v1/admin/maintenance | POST/GET | on(bool) | 开关入库队列（备份前置）；关闭期间上传 50301 |
 | /api/v1/admin/reconcile | POST | dry_run? | 孤儿扫描报告（暂缓） |
-| /api/v1/chat | POST | session_id?, query, kb_id?, attachments?, stream=true | SSE 事件流 |
+| /api/v1/chat | POST | session_id?, query, kb_id?, attachments?, stream=true | SSE 事件流；**当前仍是 RAG 路径**，切到 Agent 图待评测基线（10-1）后决定 |
+| /api/v1/chat/agent | POST | 同上 | SSE 事件流，经 Agent 图（§3.5） |
 | /api/v1/chat/{turn_id}/approve | POST | approve(bool), comment? | 恢复被中断的轮次，返回新的 SSE 流（9-3） |
 | /api/v1/sessions，/sessions/{id} | GET/POST/PATCH/DELETE | kb_id, title；status(archive) | 会话列表/归档/级联清理（含 checkpoint） |
 | /api/v1/sessions/{id}/turns/{turn_id} | DELETE | — | 撤销整轮（清 tool_calls 与 checkpoint，保留 trace） |
@@ -270,22 +271,22 @@ reconcile: 启动时重入队中间状态；每日扫孤儿 → dry-run 报告 �
 | /api/v1/debug/retrieval | POST | query, kb_id | 各路召回原始得分+RRF/rerank 序对照 |
 | /api/v1/system/degrade | GET | — | 能力开关+降级率+循环触顶率+工具成功率+GPU/模型状态 |
 
-**SSE 事件协议**（事件名事实源 `core/config/constants.py::SSEEvent`；新增四个待加入）
+**SSE 事件协议**（事件名事实源 `core/config/constants.py::SSEEvent`，已全部加入）
 | event | data 结构 | 说明 |
 |---|---|---|
-| step | `{n, kind: agent/tool/approve, max_steps}` | 一轮里的一步（9-5，新增） |
+| step | `{index, max_steps}` | 一轮里的一步（9-5）；一次工具往返计 1 步，首个事件固定 `index=0`（`run_turn` 发） |
 | tool_call | `{call_id, name, args_masked}` | 决定调工具；参数脱敏（新增） |
-| tool_result | `{call_id, name, ok, ms, summary}` | 工具返回摘要，全文在 trace（新增） |
-| interrupt | `{call_id, name, args_masked, reason, expires_at}` | 等待人批准（9-3，新增） |
+| tool_result | `{call_id, name, status, preview}` | 工具返回摘要，全文在 trace；`status ∈ ok/failed/skipped`（skipped = 审批被拒，原因在 `error`），preview 截断 200 |
+| interrupt | `{call_id, name, args_masked, reason, expires_at}` | 等待人批准（9-3）；`reason` 固定 `approval_required` |
 | sub_query | `{queries[]}` | 拆解出的子查询 |
 | citation | `{type, chunk_id, doc_id, page, section?}` | 引用来源；图片回链另带 image_id |
 | table_result | `{table_name, columns[], rows[], sql_masked, row_count}` | Text2SQL 结果 |
 | token | `{text}` | 最终作答增量 |
 | degraded | `{reason, fallback}` | 降级提示 |
-| turn_end | `{turn_id, session_id, token_in, token_out, steps, tools_used[], stop_reason, route}` | 轮结束（新增后四个字段） |
+| turn_end | `{turn_id, session_id, token_in, token_out, steps, tools_used[], stop_reason, route}` | 轮结束；`steps` 是步数（计数），`tools_used` 是本轮调过的工具名（去重） |
 | error | `{code, message}` | 失败 |
 
-`stop_reason ∈ final | forced | interrupted | failed | cancelled`。
+`stop_reason ∈ final | forced | interrupted | failed | cancelled`。`tool_call.args_masked` 来自节点脱敏后的 `steps`，AI 消息上的原始 `args` 不出网。
 
 **错误码**：现有值以 `app/api` 的错误模块为准（`constants.ErrorCode` 只是防循环依赖的占位）。本设计新增两个，待加入：
 | code | HTTP | 含义 |
@@ -394,7 +395,7 @@ START → session_node → agent_node
    ├─ 调 ask_user 工具 ───────────────────→ memory_node → END   stop_reason=final,  route=clarify
    ├─ 调只读工具 → tool_node → agent_node                                计步循环
    └─ 调写工具 → approve_node ── interrupt()
-         ├─ 批准 → tool_node → agent_node
+         ├─ 批准 → approve_node 执行工具 → agent_node
          └─ 拒绝 / 超时 → agent_node（观测里写明被拒及原因）
 
 四道边界任一触发 → finalize_node（去掉工具，「据已有信息作答，并说明未完成部分」）
@@ -447,7 +448,7 @@ stop_reason, route, pending_approval             # 结束与中断状态
 ### 3.5.5 人在回路（9-3，红线 27）
 - 写类工具调用前 `approve_node` 调 `interrupt()`，图挂起，状态进 checkpoint，`turns.status = waiting_user`；发 `interrupt` 事件（含 `expires_at`）；
 - **批准必须由人发起**：`POST /api/v1/chat/{turn_id}/approve`，带 JWT 与 RBAC 校验，动作写 `audit_logs`；**模型不得自审**，图里不存在模型调用 approve 的路径；
-- 批准 → `Command(resume)` 从 `tool_node` 继续，返回新的 SSE 流；拒绝 → `tool_calls` 记 skipped，把拒绝原因作为观测交回 `agent_node`；超时（`agent.hitl.timeout_seconds`，默认 300）按拒绝处理；
+- 批准 → `Command(resume="approve")` 恢复 `approve_node`，由它执行工具（同一套节点超时）后回 `agent_node`，返回新的 SSE 流；拒绝 → 该步记 skipped、`error_msg` 写明原因，拒绝原因作为观测交回 `agent_node`；超时（`agent.hitl.timeout_seconds`，默认 300）按拒绝处理（**待实现**：需扫描 `waiting_user` 的任务，`expires_at` 目前只在 interrupt 事件里）；
 - 挂起期间同会话的新提问不阻塞，另起一轮；进程重启后靠 checkpoint 恢复，仍可审批。
 
 ### 3.5.6 Checkpoint（9-4，红线 25）
