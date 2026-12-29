@@ -104,6 +104,7 @@ class AgentHITLConfig(BaseModel):
     """人在回路（9-3，红线 27）。enabled=False 时写类工具一律按拒绝处理，不放行。"""
     enabled: bool = True
     timeout_seconds: int = 300 # 等待批准的上限，超时按拒绝
+    scan_interval_seconds: int = Field(60, ge=5)  # 超时扫描间隔；最坏延迟 = 超时 + 本值
 
 class AgentConfig(BaseModel):
     """Agent 运行参数（§3.5.3，红线 26）。四道循环边界至少一道生效，触顶强制收尾。"""

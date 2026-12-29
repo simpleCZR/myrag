@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 from langchain_core.messages import AIMessageChunk
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.types import Command
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 
 from app.core.agent.graph import build_graph
 from app.core.agent.persist import persist_turn
@@ -25,7 +25,7 @@ from app.core.agent.translator import Translator
 from app.core.config.constants import ErrorCode, SSEEvent
 from app.core.config.settings import get_settings
 from app.core.db import session_scope
-from app.core.db.models import AuditLog, StopReason, Turn, TurnStatus
+from app.core.db.models import AuditLog, StopReason, ToolCall, ToolCallStatus, Turn, TurnStatus
 from app.core.services.chat import ChatError, TurnPlan
 
 logger = logging.getLogger(__name__)
@@ -203,7 +203,7 @@ async def run_turn(plan: TurnPlan, *, tenant_id: str, role: str, query: str,
                 await asyncio.shield(persist_turn(tenant_id, state))
 
 
-RESUME_APPROVE, RESUME_REJECT = "approve", "reject"   # approve_node 只认这两个；别的值（含超时后传进来的）都按拒绝
+RESUME_APPROVE, RESUME_REJECT, RESUME_TIMEOUT = "approve", "reject", "timeout"   # approve_node 只认 approve；reject / timeout 都记 skipped，文本不同
 
 async def begin_approval(tenant_id: str, turn_id, *, user_id, approve: bool,
                         comment: str | None = None) -> TurnPlan:
@@ -212,11 +212,17 @@ async def begin_approval(tenant_id: str, turn_id, *, user_id, approve: bool,
     恢复流不重新开轮——历史、trace、steps 都在 checkpoint 里，TurnPlan 只用来拼 thread_id。"""
     async with session_scope(tenant_id) as session:
         row = (await session.execute(
-            select(Turn.session_id, Turn.status).where(Turn.id == turn_id))).first()
+            select(Turn.session_id, Turn.status).where(Turn.id == turn_id).with_for_update())).first()   # 锁行：人工批准与超时扫描只能一个赢
         if row is None:                                   # RLS：别的租户的轮次查不到，按不存在返回
             raise ChatError(ErrorCode.NOT_FOUND, f"轮次不存在: {turn_id}")
         if row.status != TurnStatus.waiting_user:
             raise ChatError(ErrorCode.NOT_AWAITING_APPROVAL, "该轮不在等待审批")
+        since = (await session.execute(          # 等待起点 = 挂起那一步 started_at（running 步）
+            select(func.min(ToolCall.started_at)).where(
+                ToolCall.turn_id == turn_id, ToolCall.status == ToolCallStatus.running))).scalar()
+        if approve and since is not None and since < datetime.now(timezone.utc) - timedelta(seconds=get_settings().agent.hitl.timeout_seconds):
+            raise ChatError(ErrorCode.NOT_AWAITING_APPROVAL, "审批已超时，按拒绝处理")   # 扫描器（approval_timeout）一分钟内按超时收尾
+        await session.execute(update(Turn).where(Turn.id == turn_id).values(status=TurnStatus.running))  # §3.6：waiting_user → running，再恢复图
         session.add(AuditLog(tenant_id=tenant_id, user_id=user_id, action="approve" if approve else "deny",
                              target=str(turn_id),
                              detail={"approve": approve, "comment": comment or "", "session_id": str(row.session_id)}))

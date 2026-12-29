@@ -21,6 +21,7 @@ from app.core.services.reconcile import requeue_stuck
 from app.storage import get_object_store
 from datetime import timedelta
 from app.core.queue.reconcile_loop import reconcile_loop
+from app.core.services.approval_timeout import approval_timeout_loop
 from app.core.queue.redis import RedisLock
 from app.core.logging_setup import configure_logging
 
@@ -36,6 +37,15 @@ def _reconcile_lock(settings) -> RedisLock | None:
     from redis import asyncio as aioredis
     client = aioredis.from_url(settings.redis.url)
     return RedisLock(client, "rag:lock:reconcile", settings.queue.reconcile_lock_ttl_seconds * 1000)
+
+
+def _approval_lock(settings) -> RedisLock | None:
+    """审批超时扫描的副本锁，同 _reconcile_lock：只有 redis 后端多副本才需要。"""
+    if settings.queue.backend != "redis":
+        return None
+    from redis import asyncio as aioredis
+    client = aioredis.from_url(settings.redis.url)
+    return RedisLock(client, "rag:lock:approval", settings.queue.reconcile_lock_ttl_seconds * 1000)
 
 def build_indexer() -> DocumentIndexer:
     embedder = TextEmbeddingService.from_components()
@@ -74,6 +84,7 @@ async def lifespan(app):
     logger.info("capabilities: %s", factory.capability_report())
     worker_task = None
     reconcile_task = None
+    approval_task = None
     try:
         await _startup_reconcile(queue)
         indexer = build_indexer()
@@ -85,11 +96,15 @@ async def lifespan(app):
             interval=settings.queue.reconcile_interval_seconds,
             older_than=timedelta(minutes=settings.queue.reconcile_stuck_minutes),
             lock=_reconcile_lock(settings)))
+        approval_task = asyncio.create_task(approval_timeout_loop(
+            interval=settings.agent.hitl.scan_interval_seconds, lock=_approval_lock(settings)))
         yield
 
     finally:
         if reconcile_task is not None:
             reconcile_task.cancel()       # 先停对账，再去关队列：关了的队列不能再入队
+        if approval_task is not None:
+            approval_task.cancel()         # 正在恢复的轮次按 run_turn 的 finally 记 cancelled
 
         await queue.close()              # 不再接新任务；已入队的仍要处理完
         if worker_task is not None:

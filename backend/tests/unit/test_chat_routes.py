@@ -2,6 +2,9 @@
 import json
 import uuid
 from types import SimpleNamespace
+from datetime import datetime, timedelta, timezone
+
+from app.core.config.settings import AgentHITLConfig
 
 import pytest
 from fastapi import FastAPI
@@ -262,11 +265,17 @@ async def test_approve_when_not_waiting_is_40902(agent_wired, monkeypatch):
 
 async def test_begin_approval_checks_status_and_writes_audit(monkeypatch):
     row = SimpleNamespace(session_id=PLAN.session_id, status=TurnStatus.waiting_user)
-    added = []
+    added, executed = [], []
+    since = {"v": None}            # 第二次 execute 的返回：挂起那一步的 started_at（None = 没记录到，未到期）
 
     class _Session:
+        n = 0                   # 每个会话自己的调用序：0 锁行查状态；1 挂起那一步 started_at；2 翻 running
+
         async def execute(self, stmt):
-            return SimpleNamespace(first=lambda: row)
+            executed.append(stmt)
+            kind, self.n = self.n % 3, self.n + 1
+            return (SimpleNamespace(first=lambda: row) if kind == 0
+                    else SimpleNamespace(scalar=lambda: since["v"]) if kind == 1 else SimpleNamespace())
 
         def add(self, obj):
             added.append(obj)
@@ -276,14 +285,26 @@ async def test_begin_approval_checks_status_and_writes_audit(monkeypatch):
         yield _Session()
 
     monkeypatch.setattr(agent_chat, "session_scope", _scope)
+    settings = Settings(agent=AgentConfig(hitl=AgentHITLConfig(timeout_seconds=300)))   # 不依赖环境里的配置
+    monkeypatch.setattr(agent_chat, "get_settings", lambda: settings)
     plan = await agent_chat.begin_approval("t1", PLAN.turn_id, user_id=None, approve=True, comment="可以")
     assert plan == chat_service.TurnPlan(PLAN.turn_id, PLAN.session_id, "", ())
+    assert str(executed[2]).startswith("UPDATE turns")      # 先翻 running 再恢复图（§3.6）
     assert added[0].action == "approve" and added[0].target == str(PLAN.turn_id)
     assert added[0].detail == {"approve": True, "comment": "可以", "session_id": str(PLAN.session_id)}
     row.status = TurnStatus.completed
     with pytest.raises(chat_service.ChatError) as e:
         await agent_chat.begin_approval("t1", PLAN.turn_id, user_id=None, approve=True)
     assert e.value.code == ErrorCode.NOT_AWAITING_APPROVAL and len(added) == 1   # 不在等待：不记审计
+    row = SimpleNamespace(session_id=PLAN.session_id, status=TurnStatus.waiting_user)
+    since["v"] = datetime.now(timezone.utc) - timedelta(seconds=1000)
+    before = len(executed)
+    with pytest.raises(chat_service.ChatError) as e:                # 晚到的批准：按超时拒绝，不翻 running、不记审计
+        await agent_chat.begin_approval("t1", PLAN.turn_id, user_id=None, approve=True)
+    assert e.value.code == ErrorCode.NOT_AWAITING_APPROVAL and len(executed) - before == 2 and len(added) == 1
+    before = len(executed)
+    plan = await agent_chat.begin_approval("t1", PLAN.turn_id, user_id=None, approve=False)   # 人工拒绝不受超时限制
+    assert added[-1].action == "deny" and len(executed) - before == 3
     row = None
     with pytest.raises(chat_service.ChatError) as e:
         await agent_chat.begin_approval("t1", PLAN.turn_id, user_id=None, approve=False)

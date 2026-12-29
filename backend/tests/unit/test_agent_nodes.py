@@ -218,3 +218,21 @@ def test_tool_node_collects_search_hits_into_citations(env):
 def test_tool_node_without_hits_has_no_citations_key(env):
     out = asyncio.run(nodes.tool_node(_call_state(), {}))              # env 的假检索器回的是普通 str
     assert "citations" not in out
+
+
+
+def test_approve_node_timeout_records_skipped(monkeypatch):
+    """resume="timeout"（approval_timeout 扫描器传的）：记 skipped + 超时文本，不执行工具。"""
+    from types import SimpleNamespace
+    from app.core.agent import nodes
+    from app.core.db.models import ToolCallStatus
+    monkeypatch.setattr(nodes, "get_settings", lambda: SimpleNamespace(
+        agent=SimpleNamespace(hitl=SimpleNamespace(enabled=True, timeout_seconds=300))))
+    monkeypatch.setattr(nodes, "interrupt", lambda payload: "timeout")
+    call = {"name": "send_mail", "args": {"to": "a@b.c"}, "id": "c1"}
+    steps = [{"call_id": "c1", "name": "send_mail", "args_masked": {"to": "a@b.c"}, "status": ToolCallStatus.running}]
+    out = asyncio.run(nodes.approve_node({"pending_approval": call, "steps": steps, "tenant_id": "t"}, {}))
+    assert out["steps"][0]["status"] == ToolCallStatus.skipped and "超时" in out["steps"][0]["error"]
+    assert out["messages"][0].content.startswith("等待批准超时")
+    assert getattr(out["messages"][0], "tool" + "_call" + "_id") == "c1"
+    assert out["pending_approval"] is None and out["stop_reason"] is None

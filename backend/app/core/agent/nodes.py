@@ -208,7 +208,8 @@ async def approve_node(state: AgentState, config: RunnableConfig) -> dict:
         status, content = await _run_tool(name, args, config, state.get("tenant_id"))
     else:
         status = ToolCallStatus.skipped
-        content = f"用户拒绝执行 {name}。不要重复同一操作；基于已有信息作答，或说明需要用户授权。"
+        content = (f"等待批准超时（{cfg.hitl.timeout_seconds} 秒），未执行 {name}。不要重复同一操作；基于已有信息作答，或说明需要用户授权。"
+                 if decision == "timeout" else f"用户拒绝执行 {name}。不要重复同一操作；基于已有信息作答，或说明需要用户授权。")
     _set_step(steps, call_id, status, content)
     return {"messages": [ToolMessage(content=content, tool_call_id=call_id, name=name)],
             "steps": steps, "pending_approval": None, "stop_reason": None}
