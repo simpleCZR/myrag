@@ -106,11 +106,12 @@ def load_spec(path: str | Path) -> tuple[str, str, list[SpecItem]]:
     return parse_spec(data)
 
 
-async def _doc(session: AsyncSession, cache: dict[str, Document], filename: str) -> Document:
+async def _doc(session: AsyncSession, cache: dict[str, Document], kb_id: str, filename: str) -> Document:
+    """按 kb_id + 文件名查。RLS 只到租户级，同租户两个库可以有同名文件，少了 kb_id 会拿错库。"""
     if filename not in cache:
-        doc = (await session.execute(select(Document).where(Document.filename == filename))).scalars().first()
+        doc = (await session.execute(select(Document).where(Document.kb_id == kb_id, Document.filename == filename))).scalars().first()
         if doc is None:
-            raise SpecError(f"文档不存在: {filename!r}（本租户下按文件名查不到）")
+            raise SpecError(f"文档不存在: {filename!r}（目标库内按文件名查不到）")
         if doc.status in (DocStatus.uploading, DocStatus.parsing, DocStatus.indexing, DocStatus.failed):
             raise SpecError(f"文档 {filename!r} 状态是 {doc.status.value}，入库没完成，先别标")
         cache[filename] = doc
@@ -125,7 +126,7 @@ async def resolve_items(session: AsyncSession, kb_name: str, items: Sequence[Spe
     docs: dict[str, Document] = {}
     out: list[GoldenItem] = []
     for it in items:
-        doc = await _doc(session, docs, it.doc)
+        doc = await _doc(session, docs, kb_id, it.doc)
         chunk_ids: list[str] = []
         for anchor in it.anchors:
             hits = (await session.execute(

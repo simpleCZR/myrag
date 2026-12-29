@@ -49,6 +49,10 @@ C = ["正在解析的占位文本。"]
 D = ["重复锚点出现第一次。", "重复锚点出现第二次。"]                  # 同一文档两块都含锚点 → 歧义
 
 
+KB2 = "spec-kb-2"  # 先于 KB 建库、与 a.txt 同名：复现「同租户两库同名文件」
+B2 = ["第二库的同名文档也提到锚点句甲：这块属于 spec-kb-2。"]
+
+
 async def _cleanup() -> None:
     async with session_scope(TENANT) as s:
         await s.execute(delete(Document).where(Document.tenant_id == TENANT))
@@ -58,22 +62,26 @@ async def _cleanup() -> None:
 async def _seed() -> dict[str, str]:
     ids: dict[str, str] = {}
     async with session_scope(TENANT) as s:
+        kb2 = KnowledgeBase(name=KB2, embed_model_ver="fake-v1")
+        s.add(kb2)
+        await s.flush()
+        ids["kb2"] = str(kb2.id)
         kb = KnowledgeBase(name=KB, embed_model_ver="fake-v1")
         s.add(kb)
         await s.flush()
         ids["kb"] = str(kb.id)
-        for name, contents, status in (("a.txt", A, DocStatus.indexed), ("b.txt", B, DocStatus.indexed),
-                                       ("c.txt", C, DocStatus.indexing), ("d.txt", D, DocStatus.indexed)):
-            doc = Document(tenant_id=TENANT, kb_id=kb.id, filename=name, storage_key=f"{TENANT}/x/{name}",
+        for name, contents, status, owner in (("a.txt", B2, DocStatus.indexed, kb2), ("a.txt", A, DocStatus.indexed, kb), ("b.txt", B, DocStatus.indexed, kb),
+                                       ("c.txt", C, DocStatus.indexing, kb), ("d.txt", D, DocStatus.indexed, kb)):
+            doc = Document(tenant_id=TENANT, kb_id=owner.id, filename=name, storage_key=f"{TENANT}/x2/{name}" if owner is kb2 else f"{TENANT}/x/{name}",
                            mime_type="text/plain", size_bytes=100, content_hash=uuid.uuid4().hex * 2, status=status)
             s.add(doc)
             await s.flush()
-            ids[name] = str(doc.id)
+            ids[name + ("@2" if owner is kb2 else "")] = str(doc.id)
             for n, content in enumerate(contents):
                 chunk = Chunk(tenant_id=TENANT, doc_id=doc.id, chunk_type=ChunkType.text, kind="child", seq=n, content=content)
                 s.add(chunk)
                 await s.flush()
-                ids[f"{name}#{n}"] = str(chunk.id)
+                ids[f"{name}{'@2' if owner is kb2 else ''}#{n}"] = str(chunk.id)
     return ids
 
 
@@ -122,3 +130,14 @@ def test_resolve_rejects_ambiguous_unfinished_and_missing(world):
         world.resolve(KB, [item("x", "zz.txt")])
     with pytest.raises(bg.SpecError, match="知识库不存在"):
         world.resolve("nope", [item("x", "a.txt")])
+
+
+def test_resolve_scopes_doc_lookup_to_kb(world):
+    """回归：同租户两个库有同名文件（spec-kb-2 先建）。gold 必须是目标库 a.txt 的块，不能是另一个库的。"""
+    ids = world.ids
+    assert ids["a.txt@2"] != ids["a.txt"], "夹具应造出两份同名文档"
+    got = world.resolve(KB, [item("a1", "a.txt", ["锚点句甲"])])
+    assert got[0].relevant_chunk_ids == (ids["a.txt#0"],)
+    assert got[0].kb_ids == (ids["kb"],) and got[0].relevant_doc_ids == (ids["a.txt"],)
+    got2 = world.resolve(KB2, [item("a9", "a.txt", ["锚点句甲"])])
+    assert got2[0].kb_ids == (ids["kb2"],) and got2[0].relevant_chunk_ids == (ids["a.txt@2#0"],)
