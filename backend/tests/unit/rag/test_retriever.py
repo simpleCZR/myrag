@@ -1,6 +1,7 @@
 """M03-④ retriever 核心 UT：RRF 公式/去重/确定性、命中归一、rerank 门控、混合编排的降级矩阵。
 全部用 fake，不触碰真实向量库/PG/provider。命中结构复用 vectorstore.SearchHit。"""
 import asyncio
+import logging
 import math
 from types import SimpleNamespace
 
@@ -196,6 +197,25 @@ async def test_both_roads_failing_raises():
 async def test_empty_results_are_not_a_failure():
     r = await make().retrieve("q", kb_ids=["kb1"])
     assert r.hits == [] and r.degraded == ()                 # 正常的「没有结果」
+
+async def test_fts_empty_is_logged_not_degraded(caplog):
+    with caplog.at_level(logging.INFO, logger="app.core.rag.retriever.hybrid"):
+        r = await make().retrieve("q", kb_ids=["kb1"])
+    assert r.hits == [] and r.degraded == ()  # 空结果仍不是降级
+    assert "fts_empty" in caplog.text  # 但留痕可查（9.7）
+
+async def test_fts_hits_no_empty_log(caplog):
+    with caplog.at_level(logging.INFO, logger="app.core.rag.retriever.hybrid"):
+        r = await make(fts=FakeFts([H("a")])).retrieve("q", kb_ids=["kb1"])
+    assert [h.id for h in r.hits] == ["a"]
+    assert "fts_empty" not in caplog.text
+
+async def test_fts_failed_is_not_logged_as_empty(caplog):
+    with caplog.at_level(logging.INFO, logger="app.core.rag.retriever.hybrid"):
+        r = await make(vector=FakeVector([H("a")]), fts=FakeFts(error=RuntimeError("pg down"))).retrieve("q", kb_ids=["kb1"])
+    assert [h.id for h in r.hits] == ["a"]
+    assert r.degraded[0].startswith("fts_failed")  # 失败不是空
+    assert "fts_empty" not in caplog.text
 
 
 async def test_rerank_reorders_by_reranker_scores():

@@ -62,9 +62,12 @@ class HybridRetriever:
                 self._road(HitSource.VECTOR, self.vector.search(vec, cfg.vector_top_k, kb_ids), degraded)))
         else:
             emb_model = None
-        roads = [r for r in await asyncio.gather(*tasks) if r is not None]
+        results = await asyncio.gather(*tasks)
+        roads = [r for r in results if r is not None]
         if not roads:
             raise RetrievalUnavailable(f"向量与 FTS 检索均失败: {'; '.join(degraded)}")
+        if results[-1] == []:  # FTS 任务恒在末位；[] = 正常无命中，不是降级（degraded 只记失败/缺能力）
+            logger.info("fts_empty: FTS 路无命中 query=%r kb_ids=%s k=%s", query, kb_ids, cfg.fts_top_k)
 
         fused = rrf_fuse(roads, k=cfg.rrf_k, fts_index=len(roads) - 1)  # FTS 任务恒在最后（向量插在 0）；单路时无并列，V1 无效
         rerank_applied = False
