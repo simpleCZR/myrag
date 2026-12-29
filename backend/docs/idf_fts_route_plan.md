@@ -41,10 +41,10 @@
 | 风险 | jieba 冷启动、df 需预计算 | PG 函数部署、迁移 |
 建议：先 Python 侧落地（与评测同代码），SQL 侧作为后续优化，不在本期。
 
-## 5. df 统计来源（待定，§9.4）
-a) 每租户建索引后 ts_stat 一次物化（推荐：与索引同步、准确）；
-b) 查询时在池内统计（快但有偏）；
-c) 维护 df 表（需与写入链路同步）。
+## 5. df 统计来源（§9.4 已定）
+- a′) 每租户 ts_stat(tsv) 物化到 fts_df_stats；入库 / 删除只标 stale，idf 路读到 stale 先用旧统计、后台刷新（stale-while-revalidate）；刷新失败回退池序 + degraded（已定，见下）。
+b) 查询时在池内统计（快但有偏：取决于池与 k，单词查询退化；仅作探针口径，不作生产方案）。
+c) 维护 df 表（需与写入链路同步：与 sync_chunks 重试交织、热点词行竞争、会漂移；不采用）。
 
 ## 6. 边界回退与日志（§9.3 已定）
 前提修正：`PlanBFtsSearch.search` 只返回 `[]`（池空）或排好序的列表；「gold 不在池内返回 None」是探针名次函数的未命中标记，不经 `_road`。生产须定死的是三种边界：
@@ -80,7 +80,11 @@ c) 维护 df 表（需与写入链路同步）。
    - 前提：`PlanBFtsSearch.search` 只返回 `[]` 或列表（附录 B；本地 `eval/tmp/planb_retr.py` L37–L55 逐行一致）；None 是探针名次函数的未命中标记（`idf_dryrun.py` L34，`road_probe.py` L55 计 miss），不经 `_road`。原文「返回 None」据此修正。
    - 三种边界：池空 → `[]`（9.7 日志）；池非空但 `toks` 为空（查询词 df 全 0；df 准确时不应出现，出现即 df 与分词不同步）→ 回退池序 + `degraded` 记 `fts_idf_unavailable: 查询词无 df（df 统计与分词不同步？）`；df 统计缺失（§9.4 依赖）→ 回退池序 + `fts_idf_failed: df 统计缺失`。不采用「无 df 也返回 `[]`」：tsquery 已命中，不为口径纯净丢真实结果。
    - 配套与落地：§7 `route_accuracy` 排除带 `fts_idf_*` 的样本；移植取 `score`（L52–L55 `sb` 为死代码，不移植），排序末键加 `h.id`；测试 +3（无 df 回退且 degraded 含原因 / df 缺失同 / 正常打分不进 degraded）。
-9.4 df 来源（§5）。
+9.4 df 来源（§5）。——**已定：a′（ts_stat 物化 + stale-while-revalidate，不入入库事务）**（见下）。
+   决策记录（2026-12-30）：**已定，未落**（随 idf 路一并落，依赖 §9.5；落地时本记录补 commit）。
+   - 事实：全仓无 ts_stat、无「建索引后」钩子——入库是单文档异步流水线（终点仅 set_status，删除走 delete_to_recycle）；ts_stat(sqlquery) 返回 (word, ndoc, nentry)，ndoc 即 df，查询串可按 tenant_id 过滤；池是 kb 级，统计取租户级（idf 先验，与 RLS 同键）。
+   - 方案：表 fts_df_stats(tenant_id PK, ndoc_total, df jsonb{词位: ndoc}, built_at, stale)；统计源 = tsv 词位（A+B，自带 simple 小写归一化，与 to_tsquery 对齐；标题词计入 df，9.6 改口径再对齐）；触发点仅标 stale（index() 终点与 delete_to_recycle，置于 sync_chunks 之外，失败只记日志——红线 18）；stale-while-revalidate，无统计时请求内算一次（advisory lock 防重复算），失败 → 9.3 ③ 回退；缺词 df=0 走 Lucene 平滑 ln(1 + (N − df + 0.5)/(df + 0.5))，不触发 ②；迁移纯增量 + rebuild-df 脚本。
+   - 影响：打分分布改变，附录 C（b 口径）的测量不沿用，落地后以 §8 golden 重测；9.3 ② 退化为守卫，措辞随 §9.5 统一。b 保留为探针口径；c 不采用。
 9.5 Python 侧先行（§4）是否同意。
 9.6 idf 打分是否计入标题词：PlanB 的 score(h) 只数 metadata[content]；索引侧（models.py L151）标题词权重为正文 2.5 倍。计入 / 不计入 / 标题单列，待定。
 9.7 _road 对空 FTS 路记 fts_empty 日志（现状：PlanB 池空返回 []，无日志）——**已定：要，已落 `dcb90ee`**（见下）。
