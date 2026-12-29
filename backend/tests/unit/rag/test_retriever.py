@@ -246,3 +246,13 @@ async def test_rerank_waits_for_gpu_slot():
     await t
     assert (await task).rerank_applied is True and rr.calls
     await g.aclose()
+
+# ─────────────── V1：并列信 FTS 路 ───────────────
+def test_rrf_fuse_tie_breaks_by_fts_rank_only_when_fts_index_given():
+    gold, sib = H("ffffffff-gold"), H("00000000-sib")     # V0 的 id 序会把兄弟排前（镜像并列 = 掷骰）
+    vec, fts = [sib, gold], [gold, sib]                    # 向量信兄弟，FTS 信 gold，各一票同分
+    assert [h.id for h in rrf_fuse([vec, fts])] == [sib.id, gold.id]              # 默认：V0 契约不变
+    assert [h.id for h in rrf_fuse([vec, fts], fts_index=1)] == [gold.id, sib.id]  # V1：信 FTS 路
+    assert [h.id for h in rrf_fuse([vec, fts], fts_index=0)] == [sib.id, gold.id]  # 指向哪路就信哪路
+    assert [h.id for h in rrf_fuse([vec, fts], fts_index=5)] == [sib.id, gold.id]  # 越界：退回 V0，不抛
+    assert [h.id for h in rrf_fuse([vec, fts], fts_index=-1)] == [sib.id, gold.id]

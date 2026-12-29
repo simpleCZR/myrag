@@ -25,14 +25,16 @@ def rrf_scores(ranklists: Sequence[Sequence[SearchHit]], *, k: int = DEFAULT_RRF
 
 
 def rrf_fuse(ranklists: Sequence[Sequence[SearchHit]], *, k: int = DEFAULT_RRF_K,
+             fts_index: int | None = None,
              top_n: int | None = None) -> list[SearchHit]:
     """返回按 RRF 分降序的命中；score 替换为 RRF 分，元数据取首次出现的那一路。
-    并列按 id 升序，保证与路顺序无关、可复现。"""
+    并列按 id 升序；给了 fts_index 时并列先信该路名次（V1），None 时与路顺序无关、可复现。"""
     scores = rrf_scores(ranklists, k=k)
+    fts_rank = {h.id: r for r, h in enumerate(ranklists[fts_index], 1)} if fts_index is not None and 0 <= fts_index < len(ranklists) else {}
     first: dict[str, SearchHit] = {}
     for road in ranklists:
         for hit in road:
             first.setdefault(hit.id, hit)
-    ranked = sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))
+    ranked = sorted(scores.items(), key=lambda kv: (-kv[1], fts_rank.get(kv[0], 1 << 30), kv[0]))
     hits = [replace(first[cid], score=score) for cid, score in ranked]
     return hits if top_n is None else hits[:top_n]

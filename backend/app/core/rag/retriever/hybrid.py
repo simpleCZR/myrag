@@ -66,7 +66,7 @@ class HybridRetriever:
         if not roads:
             raise RetrievalUnavailable(f"向量与 FTS 检索均失败: {'; '.join(degraded)}")
 
-        fused = rrf_fuse(roads, k=cfg.rrf_k)
+        fused = rrf_fuse(roads, k=cfg.rrf_k, fts_index=len(roads) - 1)  # FTS 任务恒在最后（向量插在 0）；单路时无并列，V1 无效
         rerank_applied = False
         if do_rerank and len(fused) > 1:                    # 没有候选就没有 rerank 这一步，不算降级
             if self.reranker is None:
