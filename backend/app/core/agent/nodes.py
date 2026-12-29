@@ -111,11 +111,11 @@ async def agent_node(state: AgentState, config: RunnableConfig) -> dict:
             out = {"messages": out["messages"] + [ai], **_usage(ai, {**state, **usage})}
         route = route_for(s["name"] for s in steps)
         logger.info("agent_node final route=%s steps=%d", route, len(steps))
-        out.update(stop_reason=StopReason.final, route=route)
+        out.update(stop_reason=StopReason.final.value, route=getattr(route, "value", route))
         return out
     for call in calls:
         steps.append({"call_id": call.get("id") or "", "name": call["name"],
-                      "args_masked": _mask_args(call.get("args") or {}), "status": ToolCallStatus.running})
+                      "args_masked": _mask_args(call.get("args") or {}), "status": ToolCallStatus.running.value})
     out["steps"] = steps
     return out
 
@@ -158,7 +158,7 @@ def _set_step(steps: list[dict], call_id: str, status: str, content: str | None 
     index = {s["call_id"]: i for i, s in enumerate(steps)}
     if call_id not in index:
         return
-    steps[index[call_id]] = {**steps[index[call_id]], "status": status,
+    steps[index[call_id]] = {**steps[index[call_id]], "status": getattr(status, "value", status),   # 存值：枚举成员进 checkpoint 会被 jsonplus 编成 constructor
                              "result": content[:STEP_RESULT_CHARS] if status == ToolCallStatus.ok else None,
                              "error": content if status in (ToolCallStatus.failed, ToolCallStatus.skipped) else None}
 
@@ -173,13 +173,13 @@ async def tool_node(state: AgentState, config: RunnableConfig) -> dict:
     for call in state["messages"][-1].tool_calls or []:
         name, args, call_id = call["name"], call.get("args") or {}, call.get("id") or ""
         if name in registry.names() and registry.is_write(name):
-            return {"pending_approval": call, "steps": steps, "stop_reason": StopReason.interrupted}
+            return {"pending_approval": call, "steps": steps, "stop_reason": StopReason.interrupted.value}
         try:
             status, content = await _run_tool(name, args, config, state.get("tenant_id"))
         except AskUserRequested as e:
             _set_step(steps, call_id, ToolCallStatus.ok, e.question)
             return {"messages": [AIMessage(content=e.question)], "steps": steps,
-                    "stop_reason": StopReason.final, "route": TurnRoute.clarify}
+                    "stop_reason": StopReason.final.value, "route": TurnRoute.clarify.value}
         _set_step(steps, call_id, status, content)
         hits = getattr(content, "hits", None)              # 只有 knowledge_search 的 SearchText 带
         if hits:
@@ -223,4 +223,4 @@ async def finalize_node(state: AgentState) -> dict:
         raise ModelUnavailable("no llm for finalize")
     ai = await model.ainvoke(list(state["messages"]) + [HumanMessage(content=FINALIZE_INSTRUCTION)])
     route = route_for(s["name"] for s in state.get("steps", ()))
-    return {"messages": [ai], **_usage(ai, state), "stop_reason": StopReason.forced, "route": route}
+    return {"messages": [ai], **_usage(ai, state), "stop_reason": StopReason.forced.value, "route": getattr(route, "value", route)}

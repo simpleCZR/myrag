@@ -38,6 +38,14 @@ class _WallClock(Exception):
     """轮墙钟到了。用私有名区分：节点里的 TimeoutError 不是墙钟。"""
 
 
+def _close_running_steps(state: dict, status: str, reason: str) -> None:
+    """非正常出口：还停在 running 的工具步收口（墙钟 → skipped；异常/取消 → failed）。
+    approve 挂起那条路不走这里：它的 running 步要原样留给恢复流。"""
+    for s in state.get("steps") or ():
+        if s.get("status") == ToolCallStatus.running:
+            s.update(status=status, result=None, error=reason)
+
+
 def thread_id_for(tenant_id: str, session_id, turn_id) -> str:
     return f"{tenant_id}:{session_id}:{turn_id}"
 
@@ -167,8 +175,9 @@ async def run_turn(plan: TurnPlan, *, tenant_id: str, role: str, query: str,
             await _close(iterator)
             state = await run.refresh()
             if timed_out:
-                state["stop_reason"] = StopReason.forced
+                state["stop_reason"] = StopReason.forced.value
                 state["degraded_flags"] = list(state.get("degraded_flags") or []) + [TURN_TIMEOUT]
+                _close_running_steps(state, "skipped", "轮次超过墙钟被强制收尾，该调用未执行完")
                 await asyncio.shield(persist_turn(tenant_id, state))
                 done = True
                 yield _event(SSEEvent.DEGRADED, {"reason": TURN_TIMEOUT, "fallback": "forced_answer"})
@@ -176,7 +185,8 @@ async def run_turn(plan: TurnPlan, *, tenant_id: str, role: str, query: str,
                     yield _event(SSEEvent.CITATION, c)
                 yield _turn_end(plan, state)
             elif failure is not None:
-                state["stop_reason"] = StopReason.failed
+                state["stop_reason"] = StopReason.failed.value
+                _close_running_steps(state, "failed", f"轮次异常中止: {type(failure).__name__}")
                 await asyncio.shield(persist_turn(tenant_id, state, error=f"{type(failure).__name__}: {failure}"))
                 done = True
                 logger.error("agent turn aborted turn=%s: %r", plan.turn_id, failure,
@@ -184,7 +194,7 @@ async def run_turn(plan: TurnPlan, *, tenant_id: str, role: str, query: str,
                 yield _event(SSEEvent.ERROR, {"code": ErrorCode.AGENT_TURN_ABORTED, "message": "本轮执行中止，请重试"})
                 yield _turn_end(plan, state)
             elif run.interrupted:                          # 写工具挂起：等人批准，不发 turn_end
-                state.setdefault("stop_reason", StopReason.interrupted)
+                state.setdefault("stop_reason", StopReason.interrupted.value)
                 await asyncio.shield(persist_turn(tenant_id, state))    # → turns.status = waiting_user
                 done = True
             else:                                           # 正常跑完：memory_node 已落库，这里不重复
@@ -199,9 +209,12 @@ async def run_turn(plan: TurnPlan, *, tenant_id: str, role: str, query: str,
                 state = await run.refresh()
                 for key in ("turn_id", "session_id", "trace_id"):   # 图没跑过（step(0) 后就断开）时 checkpoint 为空，id 从本轮输入补
                     state.setdefault(key, run.input[key])
-                state["stop_reason"] = (StopReason.cancelled
+                state["stop_reason"] = (StopReason.cancelled.value
                                         if exc in (GeneratorExit, asyncio.CancelledError, KeyboardInterrupt)
-                                        else StopReason.failed)
+                                        else StopReason.failed.value)
+                _cancelled = exc in (GeneratorExit, asyncio.CancelledError, KeyboardInterrupt)
+                _close_running_steps(state, "skipped" if _cancelled else "failed",
+                                              "客户端断开，轮次取消" if _cancelled else f"轮次异常中止: {type(exc).__name__}")
                 await asyncio.shield(persist_turn(tenant_id, state))
 
 
