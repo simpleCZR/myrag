@@ -5,8 +5,9 @@
   两者至少填一个，可以都填。
 - route 是期望路由（TurnRoute 的值），给 classify_route 校准用；null 表示这条不参与路由判分。
 - tags 用来分层看召回（keyword=编号/专名类，专测 FTS 路；semantic；paraphrase），不限定取值。
+- kb_ids 必须属于同一个租户：生产装配 build_retriever(tenant_id) 的 FTS 路走 RLS 会话，别的租户的 kb 会被静默过滤成空。
 加载即校验：坏行带行号抛 GoldenSetError——评测集错了比不评更糟。
-指标在 app.core.eval.metrics；检索在 app.core.rag.retriever。
+指标在 app.core.eval.metrics；执行在 app.core.eval.runner；装配在 app.core.rag.assembly.build_retriever(tenant_id)。
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ import json
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
-ROUTES = frozenset({"rag", "chitchat", "structured", "agent"})  # TurnRoute 的值（app/core/agent/state.py）
+ROUTES = frozenset({"rag", "chitchat", "structured", "agent", "clarify"})  # TurnRoute 的值（app/core/db/models.py）
 
 
 class GoldenSetError(ValueError):
