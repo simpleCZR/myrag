@@ -6,15 +6,16 @@ from __future__ import annotations
 
 import logging
 import uuid
+from datetime import datetime, timezone
 
 from dataclasses import dataclass
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from app.core.config.constants import ErrorCode
 from app.core.db.models import TurnRoute
 from app.core.db import session_scope
-from app.core.db.models import ChatSession, Turn
+from app.core.db.models import ChatSession, Turn, TurnStatus
 
 from app.core.rag.retriever.fts import PGFtsSearch
 
@@ -67,3 +68,19 @@ async def start_turn(tenant_id: str, *, user_id: uuid.UUID | None, session_id: u
         history = tuple((q, a or "") for q, a in reversed(rows))
         return TurnPlan(turn.id, chat_session.id, uuid.uuid4().hex, history)
 
+
+async def set_turn_feedback(tenant_id: str, turn_id: uuid.UUID, *, rating: str,
+                            comment: str | None = None, user_id: uuid.UUID | None = None) -> dict:
+    """点赞/点踩（10-1 ⑥b）：这一轮必须属于本租户（RLS 查不到按不存在，40401）且已结束（进行中 40001）。
+    整体覆盖写 turns.feedback = {rating, comment, user_id, at}：重复提交 = 幂等，最后一次为准。
+    不记 audit_logs：这是用户对答案的评价数据，不是审批那样的人工决策。"""
+    async with session_scope(tenant_id) as session:
+        row = (await session.execute(select(Turn.status).where(Turn.id == turn_id))).first()
+        if row is None:
+            raise ChatError(ErrorCode.NOT_FOUND, f"轮次不存在: {turn_id}")
+        if row.status == TurnStatus.running:
+            raise ChatError(ErrorCode.BAD_PARAM, "该轮尚未结束，不能评价")
+        fb = {"rating": rating, "comment": comment, "user_id": str(user_id) if user_id else None,
+              "at": datetime.now(timezone.utc).isoformat()}
+        await session.execute(update(Turn).where(Turn.id == turn_id).values(feedback=fb))
+        return fb

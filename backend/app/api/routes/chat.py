@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from app.api.deps import get_principal, kb_owned, user_uuid
 from app.api.errors import ApiError, ApiResponse
+from typing import Literal
 from app.api.security import Principal
 from app.core.config.constants import ErrorCode, SSEEvent
 from app.core.config.settings import get_settings
@@ -105,3 +106,20 @@ async def approve_turn(turn_id: uuid.UUID, body: ApproveRequest,
     resume = agent_chat.RESUME_APPROVE if body.approve else agent_chat.RESUME_REJECT
     events = agent_chat.run_turn(plan, tenant_id=principal.tenant_id, role=principal.role, query="", resume=resume)
     return _stream(events)
+
+
+class FeedbackIn(BaseModel):
+    rating: Literal["up", "down"]
+    comment: str | None = Field(default=None, max_length=500)
+
+
+@router.post("/{turn_id}/feedback")
+async def feedback_turn(turn_id: uuid.UUID, body: FeedbackIn,
+                       principal: Principal = Depends(get_principal)) -> Response:
+    """点赞/点踩：轮次属于本租户 → 覆盖写 turns.feedback（幂等）；否则 40401，进行中 40001。"""
+    try:
+        fb = await chat_service.set_turn_feedback(principal.tenant_id, turn_id, rating=body.rating,
+                                                  comment=body.comment, user_id=user_uuid(principal))
+    except chat_service.ChatError as e:
+        raise ApiError(e.code, e.message, data=e.data) from e
+    return ApiResponse(data={"turn_id": str(turn_id), **fb})
