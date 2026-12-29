@@ -46,16 +46,16 @@ a) 每租户建索引后 ts_stat 一次物化（推荐：与索引同步、准�
 b) 查询时在池内统计（快但有偏）；
 c) 维护 df 表（需与写入链路同步）。
 
-## 6. None 回退与日志（待定，§9.3）
-gold 不在池内时 PlanB 返回 None。落地前须定死：
-- 返回空列表并记 route=fts_empty（推荐：不混入未重排的 ts_rank 列表）；
-- 或回退到 ts_rank_cd 排序列表。
-配套：`_road` 对 None 路必须记日志（现状缺口）。
+## 6. 边界回退与日志（§9.3 已定）
+前提修正：`PlanBFtsSearch.search` 只返回 `[]`（池空）或排好序的列表；「gold 不在池内返回 None」是探针名次函数的未命中标记，不经 `_road`。生产须定死的是三种边界：
+- 池空：返回 `[]`，9.7 的 `fts_empty` 日志覆盖；
+- 池非空但查询词无 df / df 统计缺失：显式回退池序（= ts_rank_cd 的 top-k），并记 `degraded`（`fts_idf_unavailable` / `fts_idf_failed`）。
+配套：`_road` 对 None 路记日志——已由 9.7 + 现有 degraded warning 闭合；§7 `route_accuracy` 排除带 `fts_idf_*` 的样本。
 
 ## 7. 可观测性配套（与落地同批）
-- `route_accuracy` 口径修正；
+- `route_accuracy` 口径修正（idf 路排除带 `fts_idf_*` 降级的样本）；
 - `hits.score` 不再被 RRF 分覆盖（fusion.py L37），保留原始分到 hits 字段；
-- `_road` 对 None 路记日志。
+- `_road` 对 None 路记日志——已闭合（9.7 `fts_empty` + degraded warning）。
 均在 eval/日志层，不碰检索逻辑。
 
 ## 8. 灰度与验收
@@ -75,7 +75,11 @@ gold 不在池内时 PlanB 返回 None。落地前须定死：
    - 键名：`settings.py` `RetrievalConfig` 加 `fts_ranker: Literal["ts_rank_cd", "idf"] = "ts_rank_cd"`（先例 `fts_segmenter`；默认即 §8 第 1 步「默认 off 落代码」）；`base.yaml` `retrieval:` 段同步加 `fts_ranker: ts_rank_cd`（该段 8 键全量显式，保持惯例）。
    - 作用域（A，全局）：覆盖链 `CONFIG_ENV_* > {profile}.yaml > base.yaml > 代码默认` 无租户级，`get_settings()` 为进程级单例。§8 第 2 步「评测租户 on」= 评测进程起时设 `CONFIG_ENV_RETRIEVAL__FTS_RANKER=idf`（`__` 分层、自动小写），API 进程不受影响。每租户覆盖不在本期：日后若要同进程混跑，在同一键上追加 `fts_ranker_by_tenant` 映射（来源 yaml/env，改后需重启）；DB 表不采纳（为一期灰度引入迁移 + RLS + 缓存失效，代价不成比例）。
    - 消费点：`assembly.build_retriever(tenant_id)` 按 `get_settings().retrieval.fts_ranker` 选 FTS 路实现类（`PGFtsSearch.__init__` 在构造期把 `ORDER BY ts_rank_cd` 写进 `self._sql`，ranker 是构造期决定）；`HybridRetriever` 不动（§3.2）。idf 路落地前该键无消费者。测试（落地时）：默认 = ts_rank_cd / Literal 拒绝非法值。
-9.3 None 回退（§6）。
+9.3 None 回退（§6）。——**已定：池空 `[]`；无 df / df 缺失显式回退池序 + degraded**（见下）。
+   决策记录（2026-12-29）：**已定，未落**（随 idf 路一并落，依赖 §9.5；落地时本记录补 commit）。
+   - 前提：`PlanBFtsSearch.search` 只返回 `[]` 或列表（附录 B；本地 `eval/tmp/planb_retr.py` L37–L55 逐行一致）；None 是探针名次函数的未命中标记（`idf_dryrun.py` L34，`road_probe.py` L55 计 miss），不经 `_road`。原文「返回 None」据此修正。
+   - 三种边界：池空 → `[]`（9.7 日志）；池非空但 `toks` 为空（查询词 df 全 0；df 准确时不应出现，出现即 df 与分词不同步）→ 回退池序 + `degraded` 记 `fts_idf_unavailable: 查询词无 df（df 统计与分词不同步？）`；df 统计缺失（§9.4 依赖）→ 回退池序 + `fts_idf_failed: df 统计缺失`。不采用「无 df 也返回 `[]`」：tsquery 已命中，不为口径纯净丢真实结果。
+   - 配套与落地：§7 `route_accuracy` 排除带 `fts_idf_*` 的样本；移植取 `score`（L52–L55 `sb` 为死代码，不移植），排序末键加 `h.id`；测试 +3（无 df 回退且 degraded 含原因 / df 缺失同 / 正常打分不进 degraded）。
 9.4 df 来源（§5）。
 9.5 Python 侧先行（§4）是否同意。
 9.6 idf 打分是否计入标题词：PlanB 的 score(h) 只数 metadata[content]；索引侧（models.py L151）标题词权重为正文 2.5 倍。计入 / 不计入 / 标题单列，待定。
