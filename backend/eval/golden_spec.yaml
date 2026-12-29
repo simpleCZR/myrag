@@ -1,0 +1,544 @@
+# 合成语料自动生成（app/core/eval/corpus.py）；真语料请人工标注，格式见 app/core/eval/build_golden.py
+tenant: t-eval
+kb: 评测语料库（合成）
+items:
+- id: kw-0000
+  query: synctok0000 的差旅住宿费上限是多少？
+  doc: syn_0000.txt
+  anchors:
+  - synctok0000 对应的规则：研发部员工的差旅住宿费上限为 307 元，适用于本条款列明的全部情形。
+  tags:
+  - keyword
+  route: rag
+  note: ''
+- id: sem-0000
+  query: 研发部员工的差旅住宿费上限是多少？
+  doc: syn_0000.txt
+  anchors:
+  - synctok0000 对应的规则：研发部员工的差旅住宿费上限为 307 元，适用于本条款列明的全部情形。
+  tags:
+  - semantic
+  route: rag
+  note: ''
+- id: kw-0001
+  query: synctok0001 的年假天数是多少？
+  doc: syn_0001.txt
+  anchors:
+  - synctok0001 对应的规则：外包人员的年假天数为 6 天，适用于本条款列明的全部情形。
+  tags:
+  - keyword
+  route: rag
+  note: ''
+- id: sem-0001
+  query: 外包人员的年假天数是多少？
+  doc: syn_0001.txt
+  anchors:
+  - synctok0001 对应的规则：外包人员的年假天数为 6 天，适用于本条款列明的全部情形。
+  tags:
+  - semantic
+  route: rag
+  note: ''
+- id: kw-0002
+  query: synctok0002 的试用期长度是多少？
+  doc: syn_0002.txt
+  anchors:
+  - synctok0002 对应的规则：实习生的试用期长度为 2 个月，适用于本条款列明的全部情形。
+  tags:
+  - keyword
+  route: rag
+  note: ''
+- id: sem-0002
+  query: 实习生的试用期长度是多少？
+  doc: syn_0002.txt
+  anchors:
+  - synctok0002 对应的规则：实习生的试用期长度为 2 个月，适用于本条款列明的全部情形。
+  tags:
+  - semantic
+  route: rag
+  note: ''
+- id: kw-0003
+  query: synctok0003 的会议室最大人数是多少？
+  doc: syn_0003.txt
+  anchors:
+  - synctok0003 对应的规则：远程办公人员的会议室最大人数为 11 人，适用于本条款列明的全部情形。
+  tags:
+  - keyword
+  route: rag
+  note: ''
+- id: sem-0003
+  query: 远程办公人员的会议室最大人数是多少？
+  doc: syn_0003.txt
+  anchors:
+  - synctok0003 对应的规则：远程办公人员的会议室最大人数为 11 人，适用于本条款列明的全部情形。
+  tags:
+  - semantic
+  route: rag
+  note: ''
+- id: kw-0004
+  query: synctok0004 的密码更换周期是多少？
+  doc: syn_0004.txt
+  anchors:
+  - synctok0004 对应的规则：新入职员工的密码更换周期为 65 天，适用于本条款列明的全部情形。
+  tags:
+  - keyword
+  route: rag
+  note: ''
+- id: sem-0004
+  query: 新入职员工的密码更换周期是多少？
+  doc: syn_0004.txt
+  anchors:
+  - synctok0004 对应的规则：新入职员工的密码更换周期为 65 天，适用于本条款列明的全部情形。
+  tags:
+  - semantic
+  route: rag
+  note: ''
+- id: kw-0005
+  query: synctok0005 的报销审批时限是多少？
+  doc: syn_0005.txt
+  anchors:
+  - synctok0005 对应的规则：项目经理的报销审批时限为 3 个工作日，适用于本条款列明的全部情形。
+  tags:
+  - keyword
+  route: rag
+  note: ''
+- id: sem-0005
+  query: 项目经理的报销审批时限是多少？
+  doc: syn_0005.txt
+  anchors:
+  - synctok0005 对应的规则：项目经理的报销审批时限为 3 个工作日，适用于本条款列明的全部情形。
+  tags:
+  - semantic
+  route: rag
+  note: ''
+- id: kw-0006
+  query: synctok0006 的设备借用期限是多少？
+  doc: syn_0006.txt
+  anchors:
+  - synctok0006 对应的规则：研发部员工的设备借用期限为 16 天，适用于本条款列明的全部情形。
+  tags:
+  - keyword
+  route: rag
+  note: ''
+- id: sem-0006
+  query: 研发部员工的设备借用期限是多少？
+  doc: syn_0006.txt
+  anchors:
+  - synctok0006 对应的规则：研发部员工的设备借用期限为 16 天，适用于本条款列明的全部情形。
+  tags:
+  - semantic
+  route: rag
+  note: ''
+- id: kw-0007
+  query: synctok0007 的培训补贴上限是多少？
+  doc: syn_0007.txt
+  anchors:
+  - synctok0007 对应的规则：外包人员的培训补贴上限为 511 元，适用于本条款列明的全部情形。
+  tags:
+  - keyword
+  route: rag
+  note: ''
+- id: sem-0007
+  query: 外包人员的培训补贴上限是多少？
+  doc: syn_0007.txt
+  anchors:
+  - synctok0007 对应的规则：外包人员的培训补贴上限为 511 元，适用于本条款列明的全部情形。
+  tags:
+  - semantic
+  route: rag
+  note: ''
+- id: kw-0008
+  query: synctok0008 的加班餐补是多少？
+  doc: syn_0008.txt
+  anchors:
+  - synctok0008 对应的规则：实习生的加班餐补为 21 元，适用于本条款列明的全部情形。
+  tags:
+  - keyword
+  route: rag
+  note: ''
+- id: sem-0008
+  query: 实习生的加班餐补是多少？
+  doc: syn_0008.txt
+  anchors:
+  - synctok0008 对应的规则：实习生的加班餐补为 21 元，适用于本条款列明的全部情形。
+  tags:
+  - semantic
+  route: rag
+  note: ''
+- id: kw-0009
+  query: synctok0009 的远程办公申请提前量是多少？
+  doc: syn_0009.txt
+  anchors:
+  - synctok0009 对应的规则：远程办公人员的远程办公申请提前量为 2 个工作日，适用于本条款列明的全部情形。
+  tags:
+  - keyword
+  route: rag
+  note: ''
+- id: sem-0009
+  query: 远程办公人员的远程办公申请提前量是多少？
+  doc: syn_0009.txt
+  anchors:
+  - synctok0009 对应的规则：远程办公人员的远程办公申请提前量为 2 个工作日，适用于本条款列明的全部情形。
+  tags:
+  - semantic
+  route: rag
+  note: ''
+- id: kw-0010
+  query: synctok0010 的差旅住宿费上限是多少？
+  doc: syn_0010.txt
+  anchors:
+  - synctok0010 对应的规则：新入职员工的差旅住宿费上限为 314 元，适用于本条款列明的全部情形。
+  tags:
+  - keyword
+  route: rag
+  note: ''
+- id: sem-0010
+  query: 新入职员工的差旅住宿费上限是多少？
+  doc: syn_0010.txt
+  anchors:
+  - synctok0010 对应的规则：新入职员工的差旅住宿费上限为 314 元，适用于本条款列明的全部情形。
+  tags:
+  - semantic
+  route: rag
+  note: ''
+- id: kw-0011
+  query: synctok0011 的年假天数是多少？
+  doc: syn_0011.txt
+  anchors:
+  - synctok0011 对应的规则：项目经理的年假天数为 7 天，适用于本条款列明的全部情形。
+  tags:
+  - keyword
+  route: rag
+  note: ''
+- id: sem-0011
+  query: 项目经理的年假天数是多少？
+  doc: syn_0011.txt
+  anchors:
+  - synctok0011 对应的规则：项目经理的年假天数为 7 天，适用于本条款列明的全部情形。
+  tags:
+  - semantic
+  route: rag
+  note: ''
+- id: kw-0012
+  query: synctok0012 的试用期长度是多少？
+  doc: syn_0012.txt
+  anchors:
+  - synctok0012 对应的规则：研发部员工的试用期长度为 3 个月，适用于本条款列明的全部情形。
+  tags:
+  - keyword
+  route: rag
+  note: ''
+- id: sem-0012
+  query: 研发部员工的试用期长度是多少？
+  doc: syn_0012.txt
+  anchors:
+  - synctok0012 对应的规则：研发部员工的试用期长度为 3 个月，适用于本条款列明的全部情形。
+  tags:
+  - semantic
+  route: rag
+  note: ''
+- id: kw-0013
+  query: synctok0013 的会议室最大人数是多少？
+  doc: syn_0013.txt
+  anchors:
+  - synctok0013 对应的规则：外包人员的会议室最大人数为 14 人，适用于本条款列明的全部情形。
+  tags:
+  - keyword
+  route: rag
+  note: ''
+- id: sem-0013
+  query: 外包人员的会议室最大人数是多少？
+  doc: syn_0013.txt
+  anchors:
+  - synctok0013 对应的规则：外包人员的会议室最大人数为 14 人，适用于本条款列明的全部情形。
+  tags:
+  - semantic
+  route: rag
+  note: ''
+- id: kw-0014
+  query: synctok0014 的密码更换周期是多少？
+  doc: syn_0014.txt
+  anchors:
+  - synctok0014 对应的规则：实习生的密码更换周期为 70 天，适用于本条款列明的全部情形。
+  tags:
+  - keyword
+  route: rag
+  note: ''
+- id: sem-0014
+  query: 实习生的密码更换周期是多少？
+  doc: syn_0014.txt
+  anchors:
+  - synctok0014 对应的规则：实习生的密码更换周期为 70 天，适用于本条款列明的全部情形。
+  tags:
+  - semantic
+  route: rag
+  note: ''
+- id: kw-0015
+  query: synctok0015 的报销审批时限是多少？
+  doc: syn_0015.txt
+  anchors:
+  - synctok0015 对应的规则：远程办公人员的报销审批时限为 4 个工作日，适用于本条款列明的全部情形。
+  tags:
+  - keyword
+  route: rag
+  note: ''
+- id: sem-0015
+  query: 远程办公人员的报销审批时限是多少？
+  doc: syn_0015.txt
+  anchors:
+  - synctok0015 对应的规则：远程办公人员的报销审批时限为 4 个工作日，适用于本条款列明的全部情形。
+  tags:
+  - semantic
+  route: rag
+  note: ''
+- id: kw-0016
+  query: synctok0016 的设备借用期限是多少？
+  doc: syn_0016.txt
+  anchors:
+  - synctok0016 对应的规则：新入职员工的设备借用期限为 18 天，适用于本条款列明的全部情形。
+  tags:
+  - keyword
+  route: rag
+  note: ''
+- id: sem-0016
+  query: 新入职员工的设备借用期限是多少？
+  doc: syn_0016.txt
+  anchors:
+  - synctok0016 对应的规则：新入职员工的设备借用期限为 18 天，适用于本条款列明的全部情形。
+  tags:
+  - semantic
+  route: rag
+  note: ''
+- id: kw-0017
+  query: synctok0017 的培训补贴上限是多少？
+  doc: syn_0017.txt
+  anchors:
+  - synctok0017 对应的规则：项目经理的培训补贴上限为 522 元，适用于本条款列明的全部情形。
+  tags:
+  - keyword
+  route: rag
+  note: ''
+- id: sem-0017
+  query: 项目经理的培训补贴上限是多少？
+  doc: syn_0017.txt
+  anchors:
+  - synctok0017 对应的规则：项目经理的培训补贴上限为 522 元，适用于本条款列明的全部情形。
+  tags:
+  - semantic
+  route: rag
+  note: ''
+- id: kw-0018
+  query: synctok0018 的加班餐补是多少？
+  doc: syn_0018.txt
+  anchors:
+  - synctok0018 对应的规则：研发部员工的加班餐补为 22 元，适用于本条款列明的全部情形。
+  tags:
+  - keyword
+  route: rag
+  note: ''
+- id: sem-0018
+  query: 研发部员工的加班餐补是多少？
+  doc: syn_0018.txt
+  anchors:
+  - synctok0018 对应的规则：研发部员工的加班餐补为 22 元，适用于本条款列明的全部情形。
+  tags:
+  - semantic
+  route: rag
+  note: ''
+- id: kw-0019
+  query: synctok0019 的远程办公申请提前量是多少？
+  doc: syn_0019.txt
+  anchors:
+  - synctok0019 对应的规则：外包人员的远程办公申请提前量为 3 个工作日，适用于本条款列明的全部情形。
+  tags:
+  - keyword
+  route: rag
+  note: ''
+- id: sem-0019
+  query: 外包人员的远程办公申请提前量是多少？
+  doc: syn_0019.txt
+  anchors:
+  - synctok0019 对应的规则：外包人员的远程办公申请提前量为 3 个工作日，适用于本条款列明的全部情形。
+  tags:
+  - semantic
+  route: rag
+  note: ''
+- id: kw-0020
+  query: synctok0020 的差旅住宿费上限是多少？
+  doc: syn_0020.txt
+  anchors:
+  - synctok0020 对应的规则：实习生的差旅住宿费上限为 321 元，适用于本条款列明的全部情形。
+  tags:
+  - keyword
+  route: rag
+  note: ''
+- id: sem-0020
+  query: 实习生的差旅住宿费上限是多少？
+  doc: syn_0020.txt
+  anchors:
+  - synctok0020 对应的规则：实习生的差旅住宿费上限为 321 元，适用于本条款列明的全部情形。
+  tags:
+  - semantic
+  route: rag
+  note: ''
+- id: kw-0021
+  query: synctok0021 的年假天数是多少？
+  doc: syn_0021.txt
+  anchors:
+  - synctok0021 对应的规则：远程办公人员的年假天数为 8 天，适用于本条款列明的全部情形。
+  tags:
+  - keyword
+  route: rag
+  note: ''
+- id: sem-0021
+  query: 远程办公人员的年假天数是多少？
+  doc: syn_0021.txt
+  anchors:
+  - synctok0021 对应的规则：远程办公人员的年假天数为 8 天，适用于本条款列明的全部情形。
+  tags:
+  - semantic
+  route: rag
+  note: ''
+- id: kw-0022
+  query: synctok0022 的试用期长度是多少？
+  doc: syn_0022.txt
+  anchors:
+  - synctok0022 对应的规则：新入职员工的试用期长度为 4 个月，适用于本条款列明的全部情形。
+  tags:
+  - keyword
+  route: rag
+  note: ''
+- id: sem-0022
+  query: 新入职员工的试用期长度是多少？
+  doc: syn_0022.txt
+  anchors:
+  - synctok0022 对应的规则：新入职员工的试用期长度为 4 个月，适用于本条款列明的全部情形。
+  tags:
+  - semantic
+  route: rag
+  note: ''
+- id: kw-0023
+  query: synctok0023 的会议室最大人数是多少？
+  doc: syn_0023.txt
+  anchors:
+  - synctok0023 对应的规则：项目经理的会议室最大人数为 17 人，适用于本条款列明的全部情形。
+  tags:
+  - keyword
+  route: rag
+  note: ''
+- id: sem-0023
+  query: 项目经理的会议室最大人数是多少？
+  doc: syn_0023.txt
+  anchors:
+  - synctok0023 对应的规则：项目经理的会议室最大人数为 17 人，适用于本条款列明的全部情形。
+  tags:
+  - semantic
+  route: rag
+  note: ''
+- id: kw-0024
+  query: synctok0024 的密码更换周期是多少？
+  doc: syn_0024.txt
+  anchors:
+  - synctok0024 对应的规则：研发部员工的密码更换周期为 75 天，适用于本条款列明的全部情形。
+  tags:
+  - keyword
+  route: rag
+  note: ''
+- id: sem-0024
+  query: 研发部员工的密码更换周期是多少？
+  doc: syn_0024.txt
+  anchors:
+  - synctok0024 对应的规则：研发部员工的密码更换周期为 75 天，适用于本条款列明的全部情形。
+  tags:
+  - semantic
+  route: rag
+  note: ''
+- id: kw-0025
+  query: synctok0025 的报销审批时限是多少？
+  doc: syn_0025.txt
+  anchors:
+  - synctok0025 对应的规则：外包人员的报销审批时限为 5 个工作日，适用于本条款列明的全部情形。
+  tags:
+  - keyword
+  route: rag
+  note: ''
+- id: sem-0025
+  query: 外包人员的报销审批时限是多少？
+  doc: syn_0025.txt
+  anchors:
+  - synctok0025 对应的规则：外包人员的报销审批时限为 5 个工作日，适用于本条款列明的全部情形。
+  tags:
+  - semantic
+  route: rag
+  note: ''
+- id: kw-0026
+  query: synctok0026 的设备借用期限是多少？
+  doc: syn_0026.txt
+  anchors:
+  - synctok0026 对应的规则：实习生的设备借用期限为 20 天，适用于本条款列明的全部情形。
+  tags:
+  - keyword
+  route: rag
+  note: ''
+- id: sem-0026
+  query: 实习生的设备借用期限是多少？
+  doc: syn_0026.txt
+  anchors:
+  - synctok0026 对应的规则：实习生的设备借用期限为 20 天，适用于本条款列明的全部情形。
+  tags:
+  - semantic
+  route: rag
+  note: ''
+- id: kw-0027
+  query: synctok0027 的培训补贴上限是多少？
+  doc: syn_0027.txt
+  anchors:
+  - synctok0027 对应的规则：远程办公人员的培训补贴上限为 533 元，适用于本条款列明的全部情形。
+  tags:
+  - keyword
+  route: rag
+  note: ''
+- id: sem-0027
+  query: 远程办公人员的培训补贴上限是多少？
+  doc: syn_0027.txt
+  anchors:
+  - synctok0027 对应的规则：远程办公人员的培训补贴上限为 533 元，适用于本条款列明的全部情形。
+  tags:
+  - semantic
+  route: rag
+  note: ''
+- id: kw-0028
+  query: synctok0028 的加班餐补是多少？
+  doc: syn_0028.txt
+  anchors:
+  - synctok0028 对应的规则：新入职员工的加班餐补为 23 元，适用于本条款列明的全部情形。
+  tags:
+  - keyword
+  route: rag
+  note: ''
+- id: sem-0028
+  query: 新入职员工的加班餐补是多少？
+  doc: syn_0028.txt
+  anchors:
+  - synctok0028 对应的规则：新入职员工的加班餐补为 23 元，适用于本条款列明的全部情形。
+  tags:
+  - semantic
+  route: rag
+  note: ''
+- id: kw-0029
+  query: synctok0029 的远程办公申请提前量是多少？
+  doc: syn_0029.txt
+  anchors:
+  - synctok0029 对应的规则：项目经理的远程办公申请提前量为 4 个工作日，适用于本条款列明的全部情形。
+  tags:
+  - keyword
+  route: rag
+  note: ''
+- id: sem-0029
+  query: 项目经理的远程办公申请提前量是多少？
+  doc: syn_0029.txt
+  anchors:
+  - synctok0029 对应的规则：项目经理的远程办公申请提前量为 4 个工作日，适用于本条款列明的全部情形。
+  tags:
+  - semantic
+  route: rag
+  note: ''

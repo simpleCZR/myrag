@@ -9,7 +9,6 @@ dist/
 venv/
 env/
 .conda/
-
 # 本地配置与密钥
 .env
 .env.*
@@ -17,7 +16,6 @@ env/
 *.pem
 *.key
 secrets/
-
 # 数据、模型、日志、缓存
 data/
 /models/
@@ -27,7 +25,6 @@ logs/
 *.db
 .cache/
 .ipynb_checkpoints/
-
 # 工具与系统
 .vscode/
 .idea/
@@ -39,5 +36,7 @@ htmlcov/
 Thumbs.db
 desktop.ini
 .DS_Store
-
-eval/reports/
+backend/eval/reports/
+backend/eval/corpus/
+backend/eval/tmp/
+backend/eval/golden_set.jsonl

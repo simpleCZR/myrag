@@ -18,6 +18,8 @@ class Fake:
         self.config = SimpleNamespace(final_top_k=8, vector_top_k=20, fts_top_k=20)
 
     async def retrieve(self, query, *, kb_ids, top_k=None, rerank=None):
+        from app.core.db.engine import get_session_factory
+        get_session_factory()  # CLI 不经 lifespan：跑检索时引擎必须已建，否则真 FTS 路每条都 RuntimeError
         return SimpleNamespace(hits=HITS, degraded=("vector_failed: x",), rerank_applied=False)
 
 

@@ -13,6 +13,7 @@ from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 
+from app.core.db import dispose_engine, init_engine
 from app.core.eval.gate import GateVerdict, gate
 from app.core.eval.golden import GoldenSetError, load_golden
 from app.core.eval.runner import EvalReport, run_golden
@@ -93,7 +94,16 @@ def main(argv: list[str] | None = None, *,
         print(f"检索器装配失败（tenant={args.tenant}）capability: {caps_before}", file=sys.stderr)
         return EXIT_INCONCLUSIVE
     meta = {"tenant_id": args.tenant, "capabilities_before": caps_before}
-    report = asyncio.run(run_golden(retriever, items, k=args.k, meta=meta))
+    # CLI 不经 lifespan：引擎要自己建，并在同一个循环里销毁（asyncpg 连接绑定创建它的循环）
+    init_engine()
+
+    async def _run() -> EvalReport:
+        try:
+            return await run_golden(retriever, items, k=args.k, meta=meta)
+        finally:
+            await dispose_engine()
+
+    report = asyncio.run(_run())
     report.meta["capabilities"] = dict(capability_report_fn())  # 跑完再取：实例已建 → ok，装不上 → missing:原因
     verdict = gate(report, min_recall=args.min_recall, min_n=0 if args.allow_small else args.min_n)
     path = write_report(report, args.out)
