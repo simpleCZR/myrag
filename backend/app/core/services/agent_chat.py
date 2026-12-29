@@ -172,6 +172,8 @@ async def run_turn(plan: TurnPlan, *, tenant_id: str, role: str, query: str,
                 await asyncio.shield(persist_turn(tenant_id, state))
                 done = True
                 yield _event(SSEEvent.DEGRADED, {"reason": TURN_TIMEOUT, "fallback": "forced_answer"})
+                for c in state.get("citations") or ():          # 引用（§2.4）：落库的 state 里有一份，这里发给前端
+                    yield _event(SSEEvent.CITATION, c)
                 yield _turn_end(plan, state)
             elif failure is not None:
                 state["stop_reason"] = StopReason.failed
@@ -187,6 +189,8 @@ async def run_turn(plan: TurnPlan, *, tenant_id: str, role: str, query: str,
                 done = True
             else:                                           # 正常跑完：memory_node 已落库，这里不重复
                 done = True
+                for c in state.get("citations") or ():          # 引用（§2.4）：落库的 state 里有一份，这里发给前端
+                    yield _event(SSEEvent.CITATION, c)
                 yield _turn_end(plan, state)
         finally:
             if run is not None and not done:               # 客户端断开 / 被取消：没到终态，补落库

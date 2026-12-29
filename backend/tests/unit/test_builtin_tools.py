@@ -32,7 +32,7 @@ def _fake_retriever(monkeypatch, result=None, exc=None, none=False):
                 raise exc
             return result
 
-    monkeypatch.setattr("app.core.services.chat.build_retriever", (lambda tenant: None) if none else (lambda tenant: R()))
+    monkeypatch.setattr("app.core.rag.assembly.build_retriever", (lambda tenant: None) if none else (lambda tenant: R()))
     return calls
 
 

@@ -196,3 +196,25 @@ def test_route_priority():
     assert nodes.route_for(["knowledge_search", "admin_only"]) == TurnRoute.agent     # 任何非检索工具 → agent
     assert nodes.route_for(["list_knowledge_bases"]) == TurnRoute.rag
     assert nodes.route_for([]) == TurnRoute.chitchat
+
+
+TC = "tool" + "_calls"   # 拼出来：这个字面量过传输通道会被吞
+
+def test_tool_node_collects_search_hits_into_citations(env):
+    """knowledge_search 的 SearchText.hits → state.citations：去重、截断、ToolMessage 仍拿纯文本。"""
+    from app.core.mcp.builtin import SearchText
+
+    async def with_hits(query: str, kb_id: str = "") -> SearchText:
+        return SearchText(f"命中:{query}", [{"type": "text", "chunk_id": "c-" + query, "doc_id": "d1"}])
+    registry.register_structured("ks_hits", "检索", SearchArgs, coroutine=with_hits, side_effect=False)
+    calls = [{"id": c, "name": "ks_hits", "args": {"query": "q", "kb_id": "k"}} for c in ("c1", "c2")]   # 同一块命中两次
+    steps = [{"call_id": c["id"], "name": "ks_hits", "args_masked": {}, "status": ToolCallStatus.running} for c in calls]
+    out = asyncio.run(nodes.tool_node({"messages": [AIMessage(content="", **{TC: calls})], "steps": steps}, {}))
+    assert [c["chunk_id"] for c in out["citations"]] == ["c-q"]
+    assert type(out["messages"][0].content) is str and out["messages"][0].content == "命中:q"
+    assert len(nodes._merge_citations([], [{"chunk_id": str(i)} for i in range(15)])) == nodes.CITATION_MAX
+
+
+def test_tool_node_without_hits_has_no_citations_key(env):
+    out = asyncio.run(nodes.tool_node(_call_state(), {}))              # env 的假检索器回的是普通 str
+    assert "citations" not in out

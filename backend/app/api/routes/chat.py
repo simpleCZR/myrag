@@ -1,6 +1,7 @@
 """聊天接口（§3.2）：POST /api/v1/chat，SSE 流式回吐，事件名见 constants.SSEEvent。
 流开始前的拒绝走统一错误包；流开始后的故障只发 error 事件，那时响应头已经发出。
-POST /api/v1/chat/agent 走 Agent 编排（§3.5.7）：入参相同，事件多了 step / tool_call / tool_result / interrupt。"""
+事件：token / citation / step / tool_call / tool_result / degraded / error / interrupt / turn_end（§2.4）。
+"/chat 的 RAG 直答已退役；/api/v1/chat/agent 保留为别名（决策 A，3d-5）。"""
 from __future__ import annotations
 
 import json
@@ -36,55 +37,17 @@ def _sse(event: dict) -> bytes:
     return f"event: {event['event']}\ndata: {data}\n\n".encode("utf-8")
 
 
+
+
 def _merged(events: list[dict]) -> dict:
-    data: dict = {"answer": "", "citations": [], "degraded": []}
+    """非流式：token 合成 answer；过程事件原样进 process；挂起时单列 interrupt（那时没有 turn_end）。"""
+    data: dict = {"answer": "", "citations": [], "degraded": [], "process": []}
     for event in events:
         name, body = event["event"], event["data"]
         if name == SSEEvent.TOKEN:
             data["answer"] += body["text"]
-        elif name in (SSEEvent.CITATION, SSEEvent.DEGRADED):
-            data["citations" if name == SSEEvent.CITATION else "degraded"].append(body)
-        elif name == SSEEvent.TURN_END:
-            data.update(body)
-    return data
-
-
-@router.post("")
-async def chat(body: ChatRequest, principal: Principal = Depends(get_principal)) -> Response:
-    query = body.query.strip()
-    if not query:
-        raise ApiError(ErrorCode.BAD_PARAM, "问题不能为空", data={"field": "query"})
-    if body.kb_id is not None:
-        await kb_owned(body.kb_id)            # 别的租户的库：40401
-    llm = factory.get_llm()
-    if llm is None and body.kb_id is None:    # 既不能检索也没有模型，没有可答的东西
-        raise ApiError(ErrorCode.DEPENDENCY_UNAVAILABLE, "模型未配置，暂时不能问答")
-    try:
-        plan = await chat_service.start_turn(principal.tenant_id, user_id=user_uuid(principal),
-                                              session_id=body.session_id, query=query)
-    except chat_service.ChatError as e:
-        raise ApiError(e.code, e.message, data=e.data) from e
-    retriever = chat_service.build_retriever(principal.tenant_id) if body.kb_id is not None else None
-    events = chat_service.run_turn(plan, tenant_id=principal.tenant_id, query=query,
-                                   kb_id=body.kb_id, retriever=retriever, llm=llm)
-    if not body.stream:
-        return ApiResponse(data=_merged([event async for event in events]))
-
-    async def stream() -> AsyncIterator[bytes]:
-        async for event in events:
-            yield _sse(event)
-
-    return StreamingResponse(stream(), media_type="text/event-stream",
-                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
-
-
-def _merged_agent(events: list[dict]) -> dict:
-    """Agent 非流式：token 合成 answer；过程事件原样进 process；挂起时单列 interrupt（那时没有 turn_end）。"""
-    data: dict = {"answer": "", "degraded": [], "process": []}
-    for event in events:
-        name, body = event["event"], event["data"]
-        if name == SSEEvent.TOKEN:
-            data["answer"] += body["text"]
+        elif name == SSEEvent.CITATION:
+            data["citations"].append(body)
         elif name == SSEEvent.DEGRADED:
             data["degraded"].append(body)
         elif name == SSEEvent.INTERRUPT:
@@ -102,9 +65,10 @@ def _stream(events) -> StreamingResponse:
     return StreamingResponse(stream(), media_type="text/event-stream",
                               headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
-@router.post("/agent")
-async def chat_agent(body: ChatRequest, principal: Principal = Depends(get_principal)) -> Response:
-    """Agent 问答（§3.5.7）。kb_id 只做归属校验：检索哪个库由模型通过工具决定。
+@router.post("")
+@router.post("/agent")   # 旧路径保留为别名（决策 A）
+async def chat(body: ChatRequest, principal: Principal = Depends(get_principal)) -> Response:
+    """Agent 问答（§3.5.7）。/chat 完全走 Agent 图——决策 A（3d-5），RAG 直答路径退役；kb_id 只做归属校验：检索哪个库由模型通过工具决定。
     决策模型没配 → 50301（流开始前）；流开始后的故障由 run_turn 发 error 事件并落库，这里不重复兜。"""
     query = body.query.strip()
     if not query:
@@ -120,7 +84,7 @@ async def chat_agent(body: ChatRequest, principal: Principal = Depends(get_princ
         raise ApiError(e.code, e.message, data=e.data) from e
     events = agent_chat.run_turn(plan, tenant_id=principal.tenant_id, role=principal.role, query=query)
     if not body.stream:
-        return ApiResponse(data=_merged_agent([event async for event in events]))
+        return ApiResponse(data=_merged([event async for event in events]))
     return _stream(events)
 
 

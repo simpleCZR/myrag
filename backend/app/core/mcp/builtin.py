@@ -44,6 +44,14 @@ class AskUserArgs(BaseModel):
 NO_TENANT_MSG = "缺少租户上下文：工具只能在已登录的请求里调用"
 
 
+class SearchText(str):
+    """knowledge_search 的结果：给模型看的文本 + 命中列表。tool_node 读 .hits 写进 state.citations（§2.4 citation）。"""
+
+    def __new__(cls, text: str, hits: list[dict]):
+        self = super().__new__(cls, text)
+        self.hits = hits
+        return self
+
 def _tenant() -> str | None:
     """当前租户；上下文未设置返回 None，由调用方按「未登录」处理。"""
     try:
@@ -69,7 +77,7 @@ async def knowledge_search(query: str, kb_id: str, top_k: int = 5) -> str:
         return NO_TENANT_MSG
     if not await kb_visible(kb_id, tenant_id):
         return f"知识库不存在或无权访问: {kb_id}。先用 list_knowledge_bases 查可用知识库。"
-    from app.core.services.chat import build_retriever    # 延迟 import：chat 模块重，且避免循环
+    from app.core.rag.assembly import build_retriever    # 延迟 import：装配要装模型，也避免循环
     retriever = build_retriever(tenant_id)
     if retriever is None:
         return "知识库检索暂时不可用。"
@@ -92,7 +100,15 @@ async def knowledge_search(query: str, kb_id: str, top_k: int = 5) -> str:
         lines.append(head + "\n" + hit_text(h)[:SNIPPET_CHARS])
     if result.degraded:
         lines.append("degraded: " + ", ".join(result.degraded))   # 让模型知道结果可能偏弱
-    return "\n\n".join(lines)
+    def _cite(h) -> dict:                       # 和 RAG 时代的 citation 事件同形
+        page = h.metadata.get("page_start", h.metadata.get("page_no"))
+        out = {"type": "text", "chunk_id": h.id, "doc_id": h.doc_id, "score": round(float(h.score), 4)}
+        if page is not None:
+            out["page"] = page
+        if h.metadata.get("header_path"):
+            out["section"] = h.metadata["header_path"]
+        return out
+    return SearchText("\n\n".join(lines), [_cite(h) for h in result.hits])
 
 
 async def list_knowledge_bases() -> str:

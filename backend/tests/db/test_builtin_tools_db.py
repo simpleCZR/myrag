@@ -89,7 +89,7 @@ async def test_knowledge_search_on_foreign_kb_returns_text_without_retrieving(kb
     def never(*a, **k):                                        # retriever must not even be built
         raise AssertionError("build_retriever called for an invisible kb")
 
-    monkeypatch.setattr("app.core.services.chat.build_retriever", never)
+    monkeypatch.setattr("app.core.rag.assembly.build_retriever", never)
     foreign = str(kb_ids["builtin-t2"])
     out = await b.knowledge_search("q", foreign)
     assert foreign in out and "list_knowledge_bases" in out

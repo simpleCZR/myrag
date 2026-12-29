@@ -259,8 +259,8 @@ reconcile: 启动时重入队中间状态；每日扫孤儿 → dry-run 报告 �
 | /api/v1/users | GET/POST/PATCH | — | 用户管理（RBAC） |
 | /api/v1/admin/maintenance | POST/GET | on(bool) | 开关入库队列（备份前置）；关闭期间上传 50301 |
 | /api/v1/admin/reconcile | POST | dry_run? | 孤儿扫描报告（暂缓） |
-| /api/v1/chat | POST | session_id?, query, kb_id?, attachments?, stream=true | SSE 事件流；**当前仍是 RAG 路径**，切到 Agent 图待评测基线（10-1）后决定 |
-| /api/v1/chat/agent | POST | 同上 | SSE 事件流，经 Agent 图（§3.5） |
+| /api/v1/chat | POST | session_id?, query, kb_id?, stream | SSE 事件流，经 Agent 图（§3.5）；**决策 A（3d-5）**：RAG 直答路径退役，检索由 knowledge_search 工具做 |
+| /api/v1/chat/agent | POST | 同上 | `/api/v1/chat` 的别名（旧路径保留） |
 | /api/v1/chat/{turn_id}/approve | POST | approve(bool), comment? | 恢复被中断的轮次，返回新的 SSE 流（9-3） |
 | /api/v1/sessions，/sessions/{id} | GET/POST/PATCH/DELETE | kb_id, title；status(archive) | 会话列表/归档/级联清理（含 checkpoint） |
 | /api/v1/sessions/{id}/turns/{turn_id} | DELETE | — | 撤销整轮（清 tool_calls 与 checkpoint，保留 trace） |

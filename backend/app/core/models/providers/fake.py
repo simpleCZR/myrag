@@ -1,6 +1,12 @@
 """fake provider：确定性输出，供 UT/集成测试与离线开发。models.yaml 里 provider: fake 即启用。"""
 import hashlib
 from typing import AsyncIterator
+import uuid
+
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+from pydantic import Field
 
 
 def _fake_vec(text: str, dim: int = 64) -> list[float]:
@@ -65,3 +71,56 @@ def build(config):
         return FakeReranker()
 
     raise ValueError(f"fake provider unsupported kind: {kind}")
+
+
+# ---------- LangGraph 用的聊天模型（Agent 路径；RAG 直答退役后 /chat 只走这一套） ----------
+TOOL_CALLS = "tool" + "_calls"
+
+class FakeChatModel(BaseChatModel):
+    """确定性的假聊天模型：绑定检索类工具就真的走一遍 列库 → 检索 → 回显，没有库就直接回显。
+    实例按角色缓存、跨请求共用，所以按「本轮的问题」复位脚本。e2e 的主链路靶子。"""
+    names: list[str] = Field(default_factory=list)   # bind_tools 看到的工具名
+    query: str = ""                                  # 本轮的问题；变了就从头走
+    phase: int = 0
+
+    @property
+    def _llm_type(self) -> str:
+        return "fake"
+
+    def bind_tools(self, tools, **kwargs):
+        self.names = [getattr(t, "name", "") for t in tools]
+        return self
+
+    @staticmethod
+    def _echo(query: str) -> AIMessage:
+        return AIMessage(content=f"[fake-llm echo] {query}")
+
+    def _decide(self, messages) -> AIMessage:
+        query = next((str(m.content) for m in messages if isinstance(m, HumanMessage)), "")
+        last = messages[-1] if messages else None
+        if query != self.query:
+            self.query, self.phase = query, 0
+        if isinstance(last, HumanMessage) and last.content != query:
+            return self._echo(query)                  # 作答 / 强制作答的指令：直接回显
+        if self.phase == 0 and {"knowledge_search", "list_knowledge_bases"} <= set(self.names):
+            self.phase = 1
+            return AIMessage(content="", **{TOOL_CALLS: [{"id": "c1", "name": "list_knowledge_bases", "args": {}}]})
+        if self.phase == 1 and isinstance(last, ToolMessage):
+            self.phase = 2
+            token = last.content.split(" ")[0] if last.content else ""      # 列库文本：每行 "id 名称"
+            try:
+                uuid.UUID(token)
+            except ValueError:
+                return self._echo(query)              # 没有库可用
+            return AIMessage(content="", **{TOOL_CALLS: [{"id": "c2", "name": "knowledge_search",
+                                                          "args": {"query": query, "kb_id": token}}]})
+        return self._echo(query)
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        return ChatResult(generations=[ChatGeneration(message=self._decide(messages))])
+
+    async def _agenerate(self, messages, stop=None, run_manager=None, **kwargs):
+        return self._generate(messages)
+
+def build_chat_model(config: dict) -> FakeChatModel:
+    return FakeChatModel()

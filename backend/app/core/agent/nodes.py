@@ -11,6 +11,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from langchain_core.runnables import RunnableConfig
 from langgraph.types import interrupt
 
+from app.core.db.tenant_ctx import clear_tenant, current_tenant, set_tenant
 from app.core.agent.prompts import load_prompt
 from app.core.agent.state import AgentState
 from app.core.config.settings import get_settings
@@ -32,6 +33,17 @@ STRUCTURED_TOOLS: frozenset[str] = frozenset()                          # Text2S
 class ModelUnavailable(RuntimeError):
     """决策/作答模型未配置：没有降级路径。3d-4 按 error(50004) + stop_reason=failed 处理。"""
 
+
+CITATION_MAX = 10          # 本轮引用上限；chunk_id 去重
+
+def _merge_citations(existing: list[dict], hits: list[dict]) -> list[dict]:
+    """state.citations 无 reducer，tool_node 每次返回全量：按 chunk_id 去重、截到 CITATION_MAX。"""
+    seen = {c.get("chunk_id") for c in existing}
+    for h in hits:
+        if h.get("chunk_id") not in seen:
+            seen.add(h.get("chunk_id"))
+            existing.append(h)
+    return existing[:CITATION_MAX]
 
 def _mask_args(args: dict) -> dict:
     out: dict = {}
@@ -108,7 +120,23 @@ async def agent_node(state: AgentState, config: RunnableConfig) -> dict:
     return out
 
 
-async def _run_tool(name: str, args: dict, config: RunnableConfig) -> tuple[str, str]:
+async def _run_tool(name: str, args: dict, config: RunnableConfig, tenant_id: str | None) -> tuple[str, object]:
+    """工具靠 current_tenant 取租户（builtin._tenant）。图节点在 LangGraph 的后台任务里跑，
+    请求层 set_tenant 的上下文到不了这里；租户在 state 里，调工具前按 state 设回去，finally 还原。
+    asyncio.wait_for 建任务会拷贝当前上下文，工具协程看得到。"""
+    try:
+        prev = current_tenant()
+    except RuntimeError:
+        prev = None
+    if tenant_id is None:
+        return await _run_tool_ctx(name, args, config)
+    set_tenant(tenant_id)
+    try:
+        return await _run_tool_ctx(name, args, config)
+    finally:
+        set_tenant(prev) if prev else clear_tenant()
+
+async def _run_tool_ctx(name: str, args: dict, config: RunnableConfig) -> tuple[str, str]:
     """跑一次工具，返回 (status, 给模型看的文本)。未注册/超时/异常都当文本交回模型，不抛；ask_user 的信号原样上抛。"""
     timeout = get_settings().agent.node_timeout_seconds
     try:
@@ -122,7 +150,7 @@ async def _run_tool(name: str, args: dict, config: RunnableConfig) -> tuple[str,
     except Exception as e:  # noqa: BLE001 —— 工具失败当文本交回模型，不让轮次中断
         logger.warning("tool failed name=%s: %s", name, e)
         return ToolCallStatus.failed, f"工具 {name} 执行失败: {type(e).__name__}: {e}"
-    return ToolCallStatus.ok, str(content)
+    return ToolCallStatus.ok, content    # knowledge_search 回 SearchText（带 .hits），tool_node 要读；其余都是 str
 
 
 def _set_step(steps: list[dict], call_id: str, status: str, content: str | None = None) -> None:
@@ -141,19 +169,26 @@ async def tool_node(state: AgentState, config: RunnableConfig) -> dict:
     ask_user 抛 AskUserRequested → 本轮结束：final + clarify。失败当文本交回模型改参数重试，不让轮次中断。"""
     steps = list(state.get("steps", ()))
     results: list[ToolMessage] = []
+    citations = list(state.get("citations") or ())    # 无 reducer 的键：返回全量
     for call in state["messages"][-1].tool_calls or []:
         name, args, call_id = call["name"], call.get("args") or {}, call.get("id") or ""
         if name in registry.names() and registry.is_write(name):
             return {"pending_approval": call, "steps": steps, "stop_reason": StopReason.interrupted}
         try:
-            status, content = await _run_tool(name, args, config)
+            status, content = await _run_tool(name, args, config, state.get("tenant_id"))
         except AskUserRequested as e:
             _set_step(steps, call_id, ToolCallStatus.ok, e.question)
             return {"messages": [AIMessage(content=e.question)], "steps": steps,
                     "stop_reason": StopReason.final, "route": TurnRoute.clarify}
         _set_step(steps, call_id, status, content)
-        results.append(ToolMessage(content=content, tool_call_id=call_id, name=name))
-    return {"messages": results, "steps": steps}
+        hits = getattr(content, "hits", None)              # 只有 knowledge_search 的 SearchText 带
+        if hits:
+            citations = _merge_citations(citations, hits)
+        results.append(ToolMessage(content=str(content), tool_call_id=call_id, name=name))   # 给模型看的仍是纯文本
+    out = {"messages": results, "steps": steps}
+    if citations:
+        out["citations"] = citations
+    return out
 
 
 async def approve_node(state: AgentState, config: RunnableConfig) -> dict:
@@ -170,7 +205,7 @@ async def approve_node(state: AgentState, config: RunnableConfig) -> dict:
                              "args_masked": _mask_args(args)})
     steps = list(state.get("steps", ()))
     if decision is True or decision == "approve":
-        status, content = await _run_tool(name, args, config)
+        status, content = await _run_tool(name, args, config, state.get("tenant_id"))
     else:
         status = ToolCallStatus.skipped
         content = f"用户拒绝执行 {name}。不要重复同一操作；基于已有信息作答，或说明需要用户授权。"
