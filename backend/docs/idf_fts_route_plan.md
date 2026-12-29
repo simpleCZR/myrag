@@ -27,7 +27,7 @@
 非目标：不改切块策略、不换嵌入模型、不动 reranker（本方案全部口径无 rerank）、不在此方案内修枢纽簇（§11）。
 
 ## 3. 方案
-3.1 配置开关（键名待定，§9.2）：`retrieval.fts_ranker = "ts_rank_cd" | "idf"`，默认 ts_rank_cd；每租户可覆盖。
+3.1 配置开关（§9.2 已定）：`retrieval.fts_ranker = "ts_rank_cd" | "idf"`，默认 ts_rank_cd；全局键、进程级切换（评测进程设 `CONFIG_ENV_RETRIEVAL__FTS_RANKER=idf`），每租户覆盖不在本期。
 3.2 检索链变化点：仅 FTS 路实现类；`HybridRetriever` 对 FTS 结果的消费、`rrf_fuse`、top_k 不变。
 3.3 池与截取：FTS 侧取 `k*5` 池（沿用 planb_retr 口径），重排后截 fts_top_k（默认 20；好路上 5 等效，参数保留）。
 3.4 排序函数：沿用附录 B 实现（分词 + idf 加权，jieba 分词在池上做，成本见 AN）。本方案不重定义公式。
@@ -70,7 +70,11 @@ gold 不在池内时 PlanB 返回 None。落地前须定死：
    - `hybrid.py` 唯一调用点 `fts_index=len(roads) - 1`（FTS 任务恒在末位；单路无并列对象，V1 无效）。测试 +1（默认 V0 不变 / 信 FTS 路 / 信向量路 / 越界退回 / 负数退回）。
    - 验收（同进程命中，kw / sem，V0 → V1）：PlanB 路 hard 1.0000/0.9500 → **1.0000/0.9667**、easy 0.8833/1.0000 → **0.9667/1.0000**（与 §1 表 V1 行一致）；现状路 hard 0.6892/0.2570 → 0.6890/0.2403、easy 0.8167/0.9667 → 0.8833/0.9667（中性）。
    - 结论：对 PlanB 路正收益、对现状路中性。原文「与 idf 路同批」改为**先行落地、作为 PlanB 前置**（无 V1 则 idf 路好路上的 1.7/8.3 仍由 uuid 裁决吃掉）。`rrf_k` 未动；数据层根治见 §11.1。
-9.2 配置键名与作用域（全局 / 每租户）。
+9.2 配置键名与作用域（全局 / 每租户）。——**已定：`retrieval.fts_ranker`，全局键（A），随 idf 路一并落**（见下）。
+   决策记录（2026-12-29）：**已定，未落**（随 idf 路一并落，依赖 §9.5；落地时本记录补 commit）。
+   - 键名：`settings.py` `RetrievalConfig` 加 `fts_ranker: Literal["ts_rank_cd", "idf"] = "ts_rank_cd"`（先例 `fts_segmenter`；默认即 §8 第 1 步「默认 off 落代码」）；`base.yaml` `retrieval:` 段同步加 `fts_ranker: ts_rank_cd`（该段 8 键全量显式，保持惯例）。
+   - 作用域（A，全局）：覆盖链 `CONFIG_ENV_* > {profile}.yaml > base.yaml > 代码默认` 无租户级，`get_settings()` 为进程级单例。§8 第 2 步「评测租户 on」= 评测进程起时设 `CONFIG_ENV_RETRIEVAL__FTS_RANKER=idf`（`__` 分层、自动小写），API 进程不受影响。每租户覆盖不在本期：日后若要同进程混跑，在同一键上追加 `fts_ranker_by_tenant` 映射（来源 yaml/env，改后需重启）；DB 表不采纳（为一期灰度引入迁移 + RLS + 缓存失效，代价不成比例）。
+   - 消费点：`assembly.build_retriever(tenant_id)` 按 `get_settings().retrieval.fts_ranker` 选 FTS 路实现类（`PGFtsSearch.__init__` 在构造期把 `ORDER BY ts_rank_cd` 写进 `self._sql`，ranker 是构造期决定）；`HybridRetriever` 不动（§3.2）。idf 路落地前该键无消费者。测试（落地时）：默认 = ts_rank_cd / Literal 拒绝非法值。
 9.3 None 回退（§6）。
 9.4 df 来源（§5）。
 9.5 Python 侧先行（§4）是否同意。
