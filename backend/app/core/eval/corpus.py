@@ -71,6 +71,74 @@ def write_corpus(dir_: Path, *, tenant: str = "t-eval", kb: str = "评测语料�
     return {"dir": str(out), "docs": n_docs, "noise": n_noise, "items": len(items), "spec": str(spec_path)}
 
 
+HARD_VERSION = "2025 版"
+DECOY_VERSIONS = ("2022 版", "2023 版", "2024 版")   # 诱饵：同主语同事项，只有版本号不同、没有词元
+PRE_FILLER = (  # 事实句前的干扰段：合起来超过 child_size(256)，把事实句挤到第二个子块
+    "适用范围：本条款面向{t}相关岗位，覆盖正式用工与灵活用工两类人员，不改变既有审批口径。",
+    "申请入口：{t}事宜统一在行政服务台办理，线下窗口只受理补充材料，不单独出具纸质凭证。",
+    "审核要点：经办人核对{t}申请与岗位信息的对应关系，信息不一致时退回修改后重新提交。",
+    "变更记录：{t}相关规则自本版本发布之日起执行，旧版说明停止使用，存档材料仅供追溯。",
+    "常见问题：关于{t}的咨询由行政服务台答复，答复内容不作为制度依据，以本条款正文为准。",
+)
+
+def _hfact(tok: str | None, subject: str, topic: str, value: int, unit: str, ver: str) -> str:
+    head = f"{tok} " if tok else ""
+    return f"{head}对应的规则（{ver}）：{subject}的{topic}为 {value} {unit}，适用于本条款列明的全部情形。"
+
+def _hdoc(title: str, fact: str | None, topic: str) -> str:
+    paras = [f"## {title}", f"本节讨论{topic}。以下文字用于评测语料的合成，内容自洽、不含真实信息。"]
+    paras += [p.format(t=topic) + f"（{topic}）" for p in PRE_FILLER]
+    if fact is not None:
+        paras.append(fact)
+    paras += [p + f"（{topic}）" for p in FILLER]
+    return "\n\n".join(paras) + "\n"
+
+def write_hard_corpus(dir_: Path, *, tenant: str = "t-eval", kb: str = "评测语料库（难例）",
+                     n_docs: int = 30, noise_per_topic: int = 6, spec_path: Path | None = None) -> dict:
+    """难例集（⑤c）。.md：loader 只在 .md 认 ## 标题，header_path 才进索引（标题词 A 权重）。
+    事实句前 5 段干扰 → 事实句落在第二个子块；每篇配 3 篇只有版本号不同的诱饵；语义 query 带版本号。
+    n_docs ≤ 30：主语×事项 30 篇内不重复（同 write_corpus）。"""
+    if not 1 <= n_docs <= 30:
+        raise ValueError(f"n_docs 必须在 1..30（主语×事项 30 篇内不重复）: {n_docs}")
+    out = dir_ / "hard"
+    out.mkdir(parents=True, exist_ok=True)
+    for old in out.glob("*.md"):
+        old.unlink()
+    items: list[dict] = []
+    decoys = 0
+    for i in range(n_docs):
+        topic, unit, base, step = TOPICS[i % len(TOPICS)]
+        subject = SUBJECTS[i % len(SUBJECTS)]
+        value = base + (i // len(TOPICS) + 1) * step
+        tok = f"hdtok{i:04d}"
+        fact = _hfact(tok, subject, topic, value, unit, HARD_VERSION)
+        name = f"hard_{i:04d}.md"
+        (out / name).write_text(_hdoc(f"制度 H{i:04d}：{topic}", fact, topic), encoding="utf-8", newline="\n")
+        items.append({"id": f"kw-h{i:04d}", "query": f"{tok} 的{topic}是多少？", "doc": name,
+                      "anchors": [fact], "tags": ["keyword", "hard"], "route": "rag", "note": ""})
+        items.append({"id": f"sem-h{i:04d}", "query": f"{subject}（{HARD_VERSION}）的{topic}是多少？",
+                      "doc": name, "anchors": [fact], "tags": ["semantic", "hard"], "route": "rag", "note": ""})
+        for j, ver in enumerate(DECOY_VERSIONS):
+            dname = f"decoy_{i:04d}_{j}.md"
+            dfact = _hfact(None, subject, topic, value + (j + 1) * step, unit, ver)
+            (out / dname).write_text(_hdoc(f"制度 H{i:04d}-{j}（{ver}）：{topic}", dfact, topic),
+                                     encoding="utf-8", newline="\n")
+            decoys += 1
+    noise = 0
+    for t in range(len(TOPICS)):
+        topic = TOPICS[t][0]
+        for n in range(noise_per_topic):
+            (out / f"hnoise_{t:02d}_{n}.md").write_text(
+                _hdoc(f"参考 {t:02d}-{n}：{topic}", None, topic), encoding="utf-8", newline="\n")
+            noise += 1
+    spec_path = spec_path or (dir_ / "golden_spec_hard.yaml")  # 语料是生成物；标注（spec）可提交
+    header = "# 难例语料自动生成（app/core/eval/corpus.py write_hard_corpus）\n"
+    spec_path.write_text(header + yaml.safe_dump({"tenant": tenant, "kb": kb, "items": items},
+                                                 allow_unicode=True, sort_keys=False, width=200),
+                         encoding="utf-8", newline="\n")
+    return {"dir": str(out), "docs": n_docs, "decoys": decoys, "noise": noise,
+            "items": len(items), "spec": str(spec_path)}
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="python -m app.core.eval.corpus", description="生成合成评测语料和对应的 golden_spec.yaml")
     p.add_argument("--out", type=Path, default=Path("eval/corpus"))

@@ -22,6 +22,14 @@ if TYPE_CHECKING:
 RouteFn = Callable[[str], str | None]
 
 
+def _hit_row(rank: int, hit: Any) -> dict[str, Any]:
+    """报告里的命中摘要：rank / chunk id / doc id / 分数 / reranker 看到的文本头 80 字。"""
+    meta = getattr(hit, "metadata", None)
+    meta = meta if isinstance(meta, Mapping) else {}
+    head = f"{meta.get('header_path') or ''} {getattr(hit, 'content', '') or ''}"
+    return {"rank": rank, "id": str(hit.id), "doc_id": _doc_id(hit),
+            "score": round(float(hit.score or 0.0), 4), "head": " ".join(head.split())[:80]}
+
 def _doc_id(hit: Any) -> str | None:
     meta = getattr(hit, "metadata", None)
     return meta.get("doc_id") if isinstance(meta, Mapping) else None
@@ -40,6 +48,7 @@ class ItemResult:
     error: str | None  # None = 这条拿到了检索结果；否则 "<异常类型>: <消息>"
     expected_route: str | None = None
     predicted_route: str | None = None
+    hits: tuple[dict[str, Any], ...] = ()  # 被评判的前 k 个命中：排第 2 时第 1 名是谁
 
     @property
     def ok(self) -> bool:
@@ -109,6 +118,7 @@ async def run_golden(
             recall_at_k(docs, item.relevant_doc_ids, k) if item.relevant_doc_ids else None,
             mrr_at_k(ids, item.relevant_chunk_ids, k) if item.relevant_chunk_ids else None,
             res.rerank_applied, tuple(res.degraded), None, item.route, predicted,
+            tuple(_hit_row(n, h) for n, h in enumerate(res.hits[:k], 1)),
         ))
     m = dict(meta or {})
     m.setdefault("k", k)

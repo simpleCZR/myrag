@@ -49,3 +49,26 @@ def test_spec_validation_rejects_bad_annotations(tmp_path):
     bad_yaml.write_text("a: [1", encoding="utf-8")
     with pytest.raises(bg.SpecError, match="YAML"):
         bg.load_spec(bad_yaml)
+
+def test_hard_corpus_fact_in_second_child_with_headers_and_decoys(tmp_path):
+    from app.core.eval.corpus import write_hard_corpus
+    from app.core.rag.chunking import TextChunker
+    from app.core.rag.loaders.plain_text import blocks_from_text
+    a = write_hard_corpus(tmp_path / "h", n_docs=10, noise_per_topic=2)
+    files = sorted((tmp_path / "h" / "hard").glob("*.md"))
+    assert (a["docs"], a["decoys"], a["noise"], a["items"], len(files)) == (10, 30, 20, 20, 60)
+    tenant, kb, items = bg.load_spec(a["spec"])
+    assert tenant == "t-eval" and kb and len(items) == 20
+    texts = {p.name: p.read_text(encoding="utf-8") for p in files}
+    toks = {f"hdtok{i:04d}" for i in range(10)}
+    assert all(sum(t in tx for tx in texts.values()) == 1 for t in toks)  # 词元全局唯一
+    sem = [it for it in items if "semantic" in it.tags]
+    assert len({it.query for it in sem}) == 10 and not any(t in it.query for it in sem for t in toks)
+    for it in items:  # 走真实 loader + chunker：标题被认出、事实句整句在第二个子块、父块含它
+        parents, children = TextChunker().split(blocks_from_text(texts[it.doc], md=True))
+        hit = [c for c in children if it.anchors[0] in c.content]
+        assert len(hit) == 1 and hit[0].seq == 1 and hit[0].header_path, (it.id, [c.seq for c in children])
+        assert it.anchors[0] in parents[hit[0].parent_seq].content
+    md = {"id": "x", "query": "q", "doc": "hard_0000.md", "anchors": [items[0].anchors[0]],
+          "tags": ["keyword"], "route": "rag", "note": ""}
+    assert bg.parse_spec({"tenant": "t", "kb": "k", "items": [md]})[2][0].doc.endswith(".md")  # parse_spec 接受 .md

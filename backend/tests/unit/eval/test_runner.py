@@ -132,3 +132,14 @@ async def test_report_json_roundtrip_keeps_cjk_and_meta():
 
 def test_routes_constant_matches_turn_route_enum():
     assert ROUTES == {r.value for r in TurnRoute}  # golden.py 手工复制的集合漂了就红
+
+
+async def test_report_carries_top_hits_for_rank_autopsy():
+    rep = await run_golden(make(HITS, enable_rerank=False), ITEMS[:1], k=2)
+    hits = rep.items[0].hits
+    assert [h["rank"] for h in hits] == [1, 2] and [h["id"] for h in hits] == ["a", "b"]  # 只带被评判的前 k 个
+    assert hits[0]["doc_id"] == "d-a" and hits[0]["head"] == "c-a" and hits[0]["score"] > 0  # 分数是融合后的分，不是路分
+    assert [h["score"] for h in hits] == sorted((h["score"] for h in hits), reverse=True)  # 按名次单调
+    assert json.loads(rep.to_json())["items"][0]["hits"][1]["id"] == "b"  # 序列化后仍在
+    failed = await run_golden(make(vec_error=RuntimeError("v"), fts_error=RuntimeError("f")), ITEMS[:1], k=3)
+    assert failed.items[0].hits == ()  # 没拿到检索结果就没有 hits
