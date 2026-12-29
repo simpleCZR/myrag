@@ -1,5 +1,5 @@
 """落库（§3.5.6）：轮次收尾时把 turns 行补全、每步工具调用写 tool_calls、token/步数 span 写 traces。
-只在 memory_node 调一次。挂起（写工具等人批准，stop_reason=interrupted）不算结束：status=waiting_user，不写 finished_at 和答案。
+只在 memory_node（正常收尾）和 run_turn 的四条非正常出口（墙钟 / 异常 / 挂起 / 客户端断开）各调一次。挂起（写工具等人批准，stop_reason=interrupted）不算结束：status=waiting_user，不写 finished_at 和答案。
 turns 没有 token 列，token 与步数走 traces 的 span。重放同一轮先删旧 tool_calls 再写（uq(turn_id, seq)）。"""
 from __future__ import annotations
 

@@ -197,6 +197,8 @@ async def run_turn(plan: TurnPlan, *, tenant_id: str, role: str, query: str,
                 exc = sys.exc_info()[0]
                 await _close(iterator)
                 state = await run.refresh()
+                for key in ("turn_id", "session_id", "trace_id"):   # 图没跑过（step(0) 后就断开）时 checkpoint 为空，id 从本轮输入补
+                    state.setdefault(key, run.input[key])
                 state["stop_reason"] = (StopReason.cancelled
                                         if exc in (GeneratorExit, asyncio.CancelledError, KeyboardInterrupt)
                                         else StopReason.failed)
