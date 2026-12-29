@@ -31,7 +31,7 @@
 3.2 检索链变化点：仅 FTS 路实现类；`HybridRetriever` 对 FTS 结果的消费、`rrf_fuse`、top_k 不变。
 3.3 池与截取：FTS 侧取 `k*5` 池（沿用 planb_retr 口径），重排后截 fts_top_k（默认 20；好路上 5 等效，参数保留）。
 3.4 排序函数：沿用附录 B 实现（分词 + idf 加权，jieba 分词在池上做，成本见 AN）。本方案不重定义公式。
-3.5 df 统计来源：见 §5（待定）。
+3.5 df 统计来源：见 §5（§9.4 已定）。
 
 ## 4. 实现位置：Python 侧 vs SQL 侧
 | | Python 侧（移植 PlanBFtsSearch） | SQL 侧（自定义函数/表达式） |
@@ -85,7 +85,11 @@ c) 维护 df 表（需与写入链路同步：与 sync_chunks 重试交织、热
    - 事实：全仓无 ts_stat、无「建索引后」钩子——入库是单文档异步流水线（终点仅 set_status，删除走 delete_to_recycle）；ts_stat(sqlquery) 返回 (word, ndoc, nentry)，ndoc 即 df，查询串可按 tenant_id 过滤；池是 kb 级，统计取租户级（idf 先验，与 RLS 同键）。
    - 方案：表 fts_df_stats(tenant_id PK, ndoc_total, df jsonb{词位: ndoc}, built_at, stale)；统计源 = tsv 词位（A+B，自带 simple 小写归一化，与 to_tsquery 对齐；标题词计入 df，9.6 改口径再对齐）；触发点仅标 stale（index() 终点与 delete_to_recycle，置于 sync_chunks 之外，失败只记日志——红线 18）；stale-while-revalidate，无统计时请求内算一次（advisory lock 防重复算），失败 → 9.3 ③ 回退；缺词 df=0 走 Lucene 平滑 ln(1 + (N − df + 0.5)/(df + 0.5))，不触发 ②；迁移纯增量 + rebuild-df 脚本。
    - 影响：打分分布改变，附录 C（b 口径）的测量不沿用，落地后以 §8 golden 重测；9.3 ② 退化为守卫，措辞随 §9.5 统一。b 保留为探针口径；c 不采用。
-9.5 Python 侧先行（§4）是否同意。
+9.5 Python 侧先行（§4）是否同意。——**已定：同意；A→B→C 三片落地，每片带测试**（见下）。
+   决策记录（2026-12-30）：**已定，未落**（A→B→C 三片各自提交；每片落地后本记录补 commit）。
+   - 事实：FtsSearcher 协议无降级通道，_road 把异常记 fts_failed 并丢弃该路；PGFtsSearch 的池 SQL 可复用；HybridRetriever 构造点不在 lifespan / api/deps / retriever __init__ / services/chat（RAG 直答已退役，检索走 Agent knowledge_search 工具）；删除在 services/documents.py delete_document（快照入回收站 + 外键级联）；fusion.py L37 仍以 RRF 分覆盖原分（§7 第二项未动，归 §9.8）。
+   - 方案：A 片）表 fts_df_stats + alembic 增量迁移 + rag/df_stats.py（stale-while-revalidate、advisory lock 防重复算、rebuild_df 脚本）+ stale 标记挂 index() 终点与 delete_document 事务后，置于 sync_chunks 之外；B 片）retriever/fts_idf.py 的 IdfFtsSearch（池 k·5、附录 B score、Lucene 平滑、②③ 回退池序）+ build_fts(cfg) 开关 + 可选 degraded 参数（构造时 inspect.signature 探测，协议与 _road 不动）+ 单测与 DB 集成；C 片）按 §8 灰度与 gate。
+   - 影响：rrf_fuse / rrf_k / reranker / 切块不动；SQL 侧排序仍为非目标；A 片开工前先 alembic heads 定头、grep 定构造点，不按推算写。
 9.6 idf 打分是否计入标题词：PlanB 的 score(h) 只数 metadata[content]；索引侧（models.py L151）标题词权重为正文 2.5 倍。计入 / 不计入 / 标题单列，待定。
 9.7 _road 对空 FTS 路记 fts_empty 日志（现状：PlanB 池空返回 []，无日志）——**已定：要，已落 `dcb90ee`**（见下）。
    落地记录（2026-12-29）：**已落，commit `dcb90ee`**（2 files，+24/−1；`tests\unit\rag` 128 passed，新测试 3 条逐条 PASSED）。
