@@ -50,4 +50,7 @@ include = ["app*"]          # 只打包 app；configs/tests/deploy 不进包
 testpaths = ["tests"]
 pythonpath = ["."]
 asyncio_mode = "auto"
+filterwarnings = [
+    "ignore:pkg_resources is deprecated as an API:DeprecationWarning",   # jieba/_compat.py 仍 import pkg_resources（第三方，上游停更）
+]
 asyncio_default_fixture_loop_scope = "function"   # 新增

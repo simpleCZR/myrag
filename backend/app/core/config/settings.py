@@ -115,6 +115,7 @@ class AgentConfig(BaseModel):
     decision_model: Literal["light", "strong"] = "light"   # 3.5.1: role driving every agent_node step
     answer_model: Literal["light", "strong"] = "strong"    # 3.5.1: role used only for the final answer
     checkpoint_retention_days: int = 7 # 已结束轮次的 checkpoint 保留期
+    checkpoint_cleanup_interval_seconds: int = Field(600, ge=60)   # 保留期清扫多久跑一次（checkpoint_cleanup_loop）
     hitl: AgentHITLConfig = AgentHITLConfig()
 
     @property
