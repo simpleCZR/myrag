@@ -1,6 +1,6 @@
 # idf 全文路（FTS idf 排序）落地方案
 
-状态：v0.2（2026-12-29；§9.1 V1 已落 `81c57b7`）。决策项见 §9；证据索引见附录 A；排序类原文见附录 B。
+状态：v0.3（2026-12-29；§9.1 V1 已落 `81c57b7`，§9.7 已落 `dcb90ee`）。决策项见 §9；证据索引见附录 A；排序类原文见附录 B。
 证据口径：eval/tmp 探针 AQ–BC（无 rerank、路宽 20、120 条：hard/easy × kw/sem 各 30；同进程同命中的 A/B）。
 
 ## 0. 一句话
@@ -75,7 +75,13 @@ gold 不在池内时 PlanB 返回 None。落地前须定死：
 9.4 df 来源（§5）。
 9.5 Python 侧先行（§4）是否同意。
 9.6 idf 打分是否计入标题词：PlanB 的 score(h) 只数 metadata[content]；索引侧（models.py L151）标题词权重为正文 2.5 倍。计入 / 不计入 / 标题单列，待定。
-9.7 _road 对空 FTS 路记 fts_empty 日志（现状：PlanB 池空返回 []，无日志）。
+9.7 _road 对空 FTS 路记 fts_empty 日志（现状：PlanB 池空返回 []，无日志）——**已定：要，已落 `dcb90ee`**（见下）。
+   落地记录（2026-12-29）：**已落，commit `dcb90ee`**（2 files，+24/−1；`tests\unit\rag` 128 passed，新测试 3 条逐条 PASSED）。
+   - 与本行原文的差异：记在 `hybrid.py` `retrieve()` 内 `gather` 之后，**不在 `_road` 内**（`query` / `kb_ids` / `cfg.fts_top_k` 在此作用域，`_road` 签名不动）；**只记 info、不进 `degraded`**——`degraded` 只记失败/缺能力（红线 18；`test_retriever.py`「正常没有结果 → `degraded == ()`」、`degraded_rate` 口径、工具/API 输出对外可见）。
+   - 落点细节：保留 `gather` 原始返回 `results`，`roads` 仍过滤 `None`；`results[-1] == []` 时 `logger.info("fts_empty …")`，放在「两路皆败」的 `raise` 之后。`fts.py` 三处 `return []`（查询侧两处 / 池空一处）暂不细分。
+   - 测试 +3：空结果留痕且 `degraded == ()` / 有命中不记 / 失败不是空（`None` ≠ `[]`）。
+   - 顺带：`fts.py` L2 docstring 仍写「基于 content_seg」（现为 header A + content B），待顺手改；「两路皆败」的 `_failed` 原因已进异常文本、`hybrid` 层无 warning → 新增 9.8。
+9.8 两路皆败路径的 warning：`retrieve()` 在 `raise RetrievalUnavailable` 之前不打 `degraded` 日志（原因已在异常文本；`eval/test_runner.py` 断言 `degraded == ()`）。是否在 raise 前补 warning、或把原因挂到异常属性。待定。
 
 ## 10. 不采纳 / 否决（保留证据）
 - rrf_k 60 → 0/10：**不采纳（已定）**。好路零效应；坏路 k=60 在 8 格全部最差、k=0 把逆序 hard sem 0.21→0.59、现实 hard sem 0.26→0.48。理由：语料依赖，向量首位较差语料未测；idf 落地后坏路收窄。H17 结论保留。
