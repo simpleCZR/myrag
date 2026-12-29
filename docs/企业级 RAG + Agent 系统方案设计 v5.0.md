@@ -448,7 +448,7 @@ stop_reason, route, pending_approval             # 结束与中断状态
 ### 3.5.5 人在回路（9-3，红线 27）
 - 写类工具调用前 `approve_node` 调 `interrupt()`，图挂起，状态进 checkpoint，`turns.status = waiting_user`；发 `interrupt` 事件（含 `expires_at`）；
 - **批准必须由人发起**：`POST /api/v1/chat/{turn_id}/approve`，带 JWT 与 RBAC 校验，动作写 `audit_logs`；**模型不得自审**，图里不存在模型调用 approve 的路径；
-- 批准 → `Command(resume="approve")` 恢复 `approve_node`，由它执行工具（同一套节点超时）后回 `agent_node`，返回新的 SSE 流；拒绝 → 该步记 skipped、`error_msg` 写明原因，拒绝原因作为观测交回 `agent_node`；超时（`agent.hitl.timeout_seconds`，默认 300）按拒绝处理（**待实现**：需扫描 `waiting_user` 的任务，`expires_at` 目前只在 interrupt 事件里）；
+- 批准 → `Command(resume="approve")` 恢复 `approve_node`，由它执行工具（同一套节点超时）后回 `agent_node`，返回新的 SSE 流；拒绝 → 该步记 skipped、`error_msg` 写明原因，拒绝原因作为观测交回 `agent_node`；超时（`agent.hitl.timeout_seconds`，默认 300）按拒绝处理：`core/services/approval_timeout` 定时（`agent.hitl.scan_interval_seconds`，默认 60）跨租户扫描 `waiting_user` 轮次，等待起点取挂起那一步 `tool_calls.started_at`；到期的先翻 `running`（§3.6）、写 `audit_logs(deny, reason=timeout)`，再 `Command(resume="timeout")` 恢复，该步记 `skipped`、`error_msg` 写「等待批准超时」；晚到的批准在 `begin_approval` 按 40902 拒绝；
 - 挂起期间同会话的新提问不阻塞，另起一轮；进程重启后靠 checkpoint 恢复，仍可审批。
 
 ### 3.5.6 Checkpoint（9-4，红线 25）

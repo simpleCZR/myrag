@@ -1,5 +1,5 @@
 """内置工具（§3.5.2）：knowledge_search / list_knowledge_bases 只读，ask_user 无副作用。
-租户来自请求上下文（current_tenant，和 FTS 同一个 ContextVar）；知识库归属在 RLS 会话里查，
+租户来自 current_tenant 上下文（和 FTS 同一个 ContextVar）；请求层设的上下文到不了图里，由 tool_node 按 state["tenant_id"] 设回，工具自己不接 tenant 参数；知识库归属在 RLS 会话里查，
 查不到一律按「不存在」告诉模型，不泄露它是否属于别的租户（与 api.deps.kb_owned 同一原则；分层上 core 不 import api）。
 失败当文本返回给模型，让它改参数重试；ask_user 是唯一例外：抛 AskUserRequested，由 agent 工具节点转成中断（9-3）。
 正文截到 SNIPPET_CHARS：命中是给模型读的，不是给前端的。"""
