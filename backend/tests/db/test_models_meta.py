@@ -6,7 +6,7 @@ from app.core.db.base import Base
 EXPECTED_TABLES = {
     "users", "knowledge_bases", "documents", "chunks",
     "sessions", "turns", "tool_calls", "memories", "traces",
-    "schema_registry", "audit_logs", "recycle",
+    "schema_registry", "audit_logs", "recycle", "fts_df_stats",
 }
 
 FK_EXPECTATIONS = {

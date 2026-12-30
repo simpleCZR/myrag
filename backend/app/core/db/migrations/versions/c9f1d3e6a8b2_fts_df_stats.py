@@ -10,6 +10,7 @@ Revises: a1c4e7b9d2f6
 from alembic import op
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.sql.elements import conv
 
 revision = "c9f1d3e6a8b2"
 down_revision = "a1c4e7b9d2f6"
@@ -25,7 +26,7 @@ def upgrade() -> None:
         sa.Column("df", postgresql.JSONB(), nullable=False),
         sa.Column("built_at", sa.DateTime(timezone=True), server_default=sa.text("now()"), nullable=False),
         sa.Column("stale", sa.Boolean(), server_default=sa.false(), nullable=False),
-        sa.CheckConstraint("tenant_id <> ''", name="chk_tenant_id_not_empty"),
+        sa.CheckConstraint("tenant_id <> ''", name=conv("chk_tenant_id_not_empty")),
     )
     op.execute("ALTER TABLE fts_df_stats ENABLE ROW LEVEL SECURITY")
     op.execute("ALTER TABLE fts_df_stats FORCE ROW LEVEL SECURITY")

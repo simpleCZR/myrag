@@ -26,6 +26,7 @@ TENANT_TABLES = frozenset(
         "schema_registry",
         "audit_logs",
         "recycle",
+        "fts_df_stats",
     }
 )
 
