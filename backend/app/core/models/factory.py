@@ -5,12 +5,14 @@ llm 支持角色（§2.5 模型分级）：models.yaml 的 llm 下写 light / st
 只写 light 时 strong 与它共用同一份配置和同一个实例；兼容平铺写法（llm.provider），此时两个角色共用。"""
 from __future__ import annotations
 
+import asyncio
 import importlib
 import os
 from functools import lru_cache
 from typing import Any, TYPE_CHECKING
 from pathlib import Path
 import yaml
+import weakref
 
 if TYPE_CHECKING:
     from .base import LLMClient, VLMClient, TextEmbedder, VisualEmbedder, Reranker, OCREngine, Loader
@@ -110,6 +112,74 @@ def get(capability: str, role: str | None = None):
     return _resolve(key, cfg, lambda c: _build(capability, c))
 
 
+
+# ───────────── LLM 并发闸（§2.5.2 第 5 条，红线 28）─────────────
+# 闸按事件循环建（生产一进程一循环 = 进程一份；pytest 每用例新循环，按进程建会撞 loop）。
+# llm_max_concurrency 是「每进程」语义：api_workers > 1 或独立 worker 时总并发 = 进程数 × 本值；全局限流走 Redis（集群档）。
+# 只拦异步调用（ainvoke / astream / abatch）；同步 invoke / stream 生产无调用方，不拦。
+# get_llm 的 chat_stream 路径本期不过闸（当前无生产调用方；有消费者时在同一处补）。
+
+
+class LLMGateTimeout(RuntimeError):
+    """排队超过 node_timeout_seconds 仍拿不到并发名额：按模型故障处理（调用方整轮 failed）。"""
+
+
+_GATES: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = weakref.WeakKeyDictionary()    # 循环销毁即回收
+
+
+def _gate() -> asyncio.Semaphore:
+    from app.core.config.settings import get_settings    # 延迟 import：单测可替换
+    loop = asyncio.get_running_loop()
+    sem = _GATES.get(loop)
+    if sem is None:
+        sem = _GATES[loop] = asyncio.Semaphore(get_settings().agent.llm_max_concurrency)
+    return sem
+
+
+async def _acquire() -> asyncio.Semaphore:
+    from app.core.config.settings import get_settings
+    sem = _gate()
+    try:
+        await asyncio.wait_for(sem.acquire(), get_settings().agent.node_timeout_seconds)
+    except asyncio.TimeoutError:
+        raise LLMGateTimeout("llm gate: queue timeout") from None
+    return sem
+
+
+class _GatedModel:
+    """工厂出口的闸壳：异步调用先拿名额再交给内层模型；bind_tools 返回的绑定对象同样带闸；
+    其余属性原样转发。LangGraph 的 messages 回调经 contextvar 到达内层，壳不碰 config。"""
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+
+    def __repr__(self) -> str:
+        return f"_GatedModel({self._inner!r})"
+
+    def bind_tools(self, tools: Any, **kw: Any) -> "_GatedModel":
+        return _GatedModel(self._inner.bind_tools(tools, **kw))
+
+    async def ainvoke(self, input: Any, config: Any = None, **kw: Any) -> Any:
+        sem = await _acquire()
+        try:
+            return await self._inner.ainvoke(input, config, **kw)
+        finally:
+            sem.release()
+
+    async def astream(self, input: Any, config: Any = None, **kw: Any):
+        sem = await _acquire()
+        try:
+            async for chunk in self._inner.astream(input, config, **kw):
+                yield chunk
+        finally:
+            sem.release()
+
+    async def abatch(self, inputs: list[Any], config: Any = None, **kw: Any) -> list[Any]:
+        # 每个输入各占一个名额：批内并发同样受闸限制
+        return list(await asyncio.gather(*(self.ainvoke(x, config, **kw) for x in inputs)))
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
 def get_chat_model(role: str | None = None) -> BaseChatModel | None:
     """LangGraph 用的 LangChain 聊天模型，与 get_llm 读同一份配置（§2.5，红线 23）。
     provider 没实现 build_chat_model → 按能力缺失返回 None。重试交给降级链，这里 max_retries=0。"""
@@ -120,7 +190,7 @@ def get_chat_model(role: str | None = None) -> BaseChatModel | None:
         builder = getattr(mod, "build_chat_model", None)
         if builder is None:
             raise TypeError(f"provider {c['provider']} has no build_chat_model")
-        return builder(c)
+        return _GatedModel(builder(c))
 
     return _resolve(f"chat.{key}", cfg, _build_chat)
 
