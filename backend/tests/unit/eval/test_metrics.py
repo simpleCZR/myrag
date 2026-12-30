@@ -35,5 +35,12 @@ def test_metrics_reject_bad_arguments():
 def test_route_accuracy_skips_unlabelled_and_mean_ignores_none():
     assert route_accuracy(["rag", None, "chitchat"], ["rag", "agent", "rag"]) == 0.5
     assert route_accuracy([None, None], ["rag", "rag"]) is None
+
+
+def test_route_accuracy_skips_unpredicted():
+    # 未提供 route_fn 时 predicted 全为 None：不进分母；分母为 0 返回 None
+    assert route_accuracy(["rag", "rag", "rag"], ["rag", None, None]) == 1.0
+    assert route_accuracy(["rag", "rag"], [None, None]) is None
+    assert route_accuracy(["rag", "agent", "rag"], ["rag", None, "chitchat"]) == 0.5
     assert mean([0.5, None, 1.0]) == 0.75
     assert mean([]) is None

@@ -62,7 +62,7 @@ class EvalReport:
     meta: Mapping[str, Any]  # 本次评测的配置快照（k/top_k/per_road_k/条数 + 调用方给的 capability_report 等）
 
     def summary(self, tag: str | None = None) -> dict[str, float | None]:
-        """整体（tag=None）或按标签分层。recall_*/mrr 只对拿到结果的条目平均；route_accuracy 只对有标签的条目。"""
+        """整体（tag=None）或按标签分层。recall_*/mrr 只对拿到结果的条目平均；route_accuracy 只对有标签且做了路由判定（predicted 非 None）的条目。"""
         sel = [r for r in self.items if tag is None or tag in r.tags]
         ok = [r for r in sel if r.ok]
         return {

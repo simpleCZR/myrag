@@ -122,7 +122,8 @@ async def get_stats(tenant_id: str) -> DfStats:
 
 
 async def rebuild(tenant_id: str | None = None) -> None:
-    """运维重建：全租户（有子块的）或单租户，逐个打印 ndoc / 词元数。
+    """运维补缺：逐个调用 refresh——只对没有统计行（或已过期）的租户计算，已有且未过期的行不重算；
+    口径变更需先删行再跑。全租户（有子块的）或单租户，逐个打印 ndoc / 词元数。
     列租户用迁移账号：系统级会话没有 RLS 上下文，普通账号列不出任何行。"""
     if tenant_id:
         tenants = [tenant_id]
@@ -140,9 +141,12 @@ async def rebuild(tenant_id: str | None = None) -> None:
         print(f"{t}\tndoc={ndoc}\tlexemes={nlex}")
 
 
-if __name__ == "__main__":                                      # python -m app.core.rag.df_stats [tenant_id]
-    init_engine()
-    try:
-        asyncio.run(rebuild(sys.argv[1] if len(sys.argv) > 1 else None))
-    finally:
-        asyncio.run(dispose_engine())
+if __name__ == "__main__":  # python -m app.core.rag.df_stats [tenant_id]
+    async def _main() -> None:
+        init_engine()
+        try:
+            await rebuild(sys.argv[1] if len(sys.argv) > 1 else None)
+        finally:
+            await dispose_engine()  # 与 rebuild 同一个 loop：分两个 asyncio.run 关不掉上一个 loop 的连接池
+
+    asyncio.run(_main())

@@ -3,7 +3,7 @@
 口径：
 - recall@k = 前 k 个去重命中里相关项数 / 相关项总数；k 之外不算，重复命中只算一次且不占名次。
 - MRR@k = 第一个相关命中名次的倒数；前 k 里没有相关项记 0。
-- route_accuracy 只统计 route 非 None 的条目；分母为 0 返回 None（评测集可以暂时没有路由标签）。
+- route_accuracy 只统计 expected 与 predicted 均非 None 的条目（评测集可以暂时没有路由标签；未提供 route_fn 时 predicted 全为 None）；分母为 0 返回 None。
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ def mrr_at_k(ids: Sequence[str], relevant: Collection[str], k: int) -> float:
 def route_accuracy(expected: Sequence[str | None], predicted: Sequence[str | None]) -> float | None:
     if len(expected) != len(predicted):
         raise ValueError("expected 与 predicted 长度不一致")
-    pairs = [(e, p) for e, p in zip(expected, predicted, strict=True) if e is not None]
+    pairs = [(e, p) for e, p in zip(expected, predicted, strict=True) if e is not None and p is not None]  # 没做路由判定（predicted None）的条目不进分母
     return sum(e == p for e, p in pairs) / len(pairs) if pairs else None
 
 

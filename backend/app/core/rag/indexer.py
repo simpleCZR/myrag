@@ -20,8 +20,8 @@ from sqlalchemy import select, update
 
 from app.core.db import session_scope
 from app.core.db.models import DocStatus, Document, KnowledgeBase
-from app.core.rag.chunking import ChunkConfig, TextChunker
 from app.core.rag import df_stats
+from app.core.rag.chunking import ChunkConfig, TextChunker
 from app.core.rag.chunking.base import format_header, index_text
 from app.core.rag.consistency import RETRYABLE, SyncReport, SyncStep, sync_chunks
 from app.core.rag.embedders.service import TextEmbeddingService

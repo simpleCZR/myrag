@@ -34,7 +34,7 @@ def build_retriever(tenant_id: str) -> HybridRetriever | None:
                 vector = ChromaVectorStore.from_settings(get_settings().chroma, embedder.model_ver)
             except Exception as e:  # noqa: BLE001 —— 装不上只走关键词路，运行时记降级
                 logger.warning("向量库不可用（%s: %s）：检索只走关键词路", type(e).__name__, e)
-        # PGFtsSearch 默认读当前租户上下文，而 session_scope 退出时会把它清掉，所以显式给作用域
+        # PGFtsSearch / IdfFtsSearch 默认读当前租户上下文，而 session_scope 退出时会把它清掉，所以显式给作用域
         return HybridRetriever(embedder, vector, build_fts(tenant_id, lambda: session_scope(tenant_id)),
                                reranker=factory.get_reranker(), gpu=get_gpu_manager())
     except Exception as e:  # noqa: BLE001 —— 配置问题按检索不可用处理
