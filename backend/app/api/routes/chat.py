@@ -80,7 +80,8 @@ async def chat(body: ChatRequest, principal: Principal = Depends(get_principal))
         raise ApiError(ErrorCode.DEPENDENCY_UNAVAILABLE, "模型未配置，暂时不能问答")
     try:
         plan = await chat_service.start_turn(principal.tenant_id, user_id=user_uuid(principal),
-                                              session_id=body.session_id, query=query)
+                                              session_id=body.session_id, query=query,
+                                              is_admin=principal.role == "admin")
     except chat_service.ChatError as e:
         raise ApiError(e.code, e.message, data=e.data) from e
     events = agent_chat.run_turn(plan, tenant_id=principal.tenant_id, role=principal.role, query=query)
