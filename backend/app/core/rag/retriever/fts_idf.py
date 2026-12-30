@@ -6,7 +6,7 @@
 统计来自 fts_df_stats（A 片）。拿不到统计（DfStatsUnavailable / 其他异常 / N = 0）→ 回退池序并记
 degraded（fts_idf_unavailable / fts_idf_failed），检索本身不失败（§6）。
 df 的键是 to_tsvector('simple', …) 的词元（小写），而 segment() 不转小写：查询词与正文计数两侧都 .lower()。
-score 只数 h.metadata['content']（§9.6，2026-12-30：df 的键来自 tsv = header_seg + content_seg，标题词计入 df；打分侧同样数 header_path，两处同一 segment()，键对齐；计数不乘权重）。并列保持池序（稳定排序）。
+score 数 h.metadata['content'] 与 h.metadata['header_path'] 两处词元（§9.6，2026-12-30：df 的键来自 tsv = header_seg + content_seg，标题词计入 df；打分侧同样数 header_path，两处同一 segment()，键对齐；计数不乘权重）。并列保持池序（稳定排序）。
 """
 
 from __future__ import annotations
