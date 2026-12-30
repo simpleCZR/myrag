@@ -70,7 +70,7 @@ c) 维护 df 表（需与写入链路同步：与 sync_chunks 重试交织、热
    - 逐条：rerank 开时 off/on top-1 60/60 相同、57/60 命中顺序全同（3 条仅第 5 位不同）；rerank 关时 40 条由非第 1 修复为第 1（off 非第 1 共 41：kw 11 / sem 30，其中 19 条 recall 0）。
    - 残差归属：reranker 对只差编号数字的标题不区分（`kw-h0002`：0.9980 vs 0.9978；easy `kw-0013`：0.9991 vs 0.9991），idf 路对同主题多版本不区分（`sem-h0016`：2022 / 2025 / 2024 三版 0.0325 / 0.0323 / 0.0318）；两者残差不重叠。9.x 候选（另立，不动）：reranker 近平局时以 idf 路序作并列键。
 4) 预期修订：原文「hard 两组显著上升、easy 不降」只对 **rerank 关**成立；rerank 开时为**非劣**（逐项相同，差 0 < 0.005）。验收口径（A）：rerank 开非劣 / rerank 关显著上升 / easy 不降 / degraded 不升——四条全过。成本（单次，§11.4 待正式测）：on 比 off +7.0 s（rerank 开，含一次同步 `ts_stat`）/ +5.0 s（rerank 关），约 +0.1 s/查询。
-5) 翻默认值：**已拍板（2026-12-30）**，独立提交执行；翻开后 off 改用 env `false`。上线后按租户预热 `python -m app.core.rag.df_stats <tenant_id>`（只补缺行），对冲首查询同步 `ts_stat`（`t-eval` 675 子块实测无感：`fts_df_stats.built_at` 2026-12-30 06:29:47Z）。
+5) 翻默认值：**已落，commit `8ba1285`**（2026-12-30）：`settings.py` 默认 `True` + `base.yaml` `true`，关用 env `CONFIG_ENV_RETRIEVAL__FTS_IDF=false`；全量 pytest 525 passed；sanity（默认链路、无 env、`eval/golden_hard.jsonl` 60 条）与 `on_hard` 逐条同序同分（300 hit：顺序差 0、分数差 0），四数不变（R@5 100% / R(doc) 100% / MRR 0.992 / degraded 0.0%）。上线后按租户预热 `python -m app.core.rag.df_stats <tenant_id>`（只补缺行），对冲首查询同步 `ts_stat`（`t-eval` 675 子块实测无感：`fts_df_stats.built_at` 2026-12-30 06:29:47Z）。
 验收阈值：沿用闸门 min_recall 0.85；另记 degraded 变化。
 跨运行对比规矩：差 <0.005 MRR 视为噪声（复现性 §11.3）。
 
@@ -94,12 +94,12 @@ c) 维护 df 表（需与写入链路同步：与 sync_chunks 重试交织、热
 9.4 df 来源（§5）。——**已定：a′（ts_stat 物化 + stale-while-revalidate，不入入库事务）**（见下）。
    决策记录（2026-12-30）：**已落，commit `2baa1ba` + `f531b25`**（A 片：`fts_df_stats` 增量迁移 + `rag/df_stats.py` + stale 挂点）；消费在 B 片 `afd8b3f`。实测：`t-eval` 一行 ndoc_total=675、stale=false、built_at 2026-12-30 06:29:47Z（首次 idf 请求同步计算，落在评测进程内，耗时无感）；「以 §8 golden 重测」已完成（§8 第 3 步）。
    - 事实：全仓无 ts_stat、无「建索引后」钩子——入库是单文档异步流水线（终点仅 set_status，删除走 delete_to_recycle）；ts_stat(sqlquery) 返回 (word, ndoc, nentry)，ndoc 即 df，查询串可按 tenant_id 过滤；池是 kb 级，统计取租户级（idf 先验，与 RLS 同键）。
-   - 方案：表 fts_df_stats(tenant_id PK, ndoc_total, df jsonb{词位: ndoc}, built_at, stale)；统计源 = tsv 词位（A+B，自带 simple 小写归一化，与 to_tsquery 对齐；标题词计入 df，9.6 改口径再对齐）；触发点仅标 stale（index() 终点与 delete_to_recycle，置于 sync_chunks 之外，失败只记日志——红线 18）；stale-while-revalidate，无统计时请求内算一次（advisory lock 防重复算），失败 → 9.3 ③ 回退；缺词 df=0 走 Lucene 平滑 ln(1 + (N − df + 0.5)/(df + 0.5))，不触发 ②；迁移纯增量 + rebuild-df 脚本。
+   - 方案：表 fts_df_stats(tenant_id PK, ndoc_total, df jsonb{词位: ndoc}, built_at, stale)；统计源 = tsv 词位（A+B，自带 simple 小写归一化，与 to_tsquery 对齐；标题词计入 df，9.6 改口径再对齐）；触发点仅标 stale（index() 终点与 delete_to_recycle，置于 sync_chunks 之外，失败只记日志——红线 18）；stale-while-revalidate，无统计时请求内算一次（advisory lock 防重复算），失败 → 9.3 ③ 回退；缺词 df=0 走 Lucene 平滑 ln(1 + (N − df + 0.5)/(df + 0.5))，不触发 ②；迁移纯增量 + `df_stats` 补缺脚本（`refresh` 逐租户、`rebuild` = 只补缺行）。
    - 影响：打分分布改变，附录 C（b 口径）的测量不沿用，落地后以 §8 golden 重测；9.3 ② 退化为守卫，措辞随 §9.5 统一。b 保留为探针口径；c 不采用。
 9.5 Python 侧先行（§4）是否同意。——**已定：同意；A→B→C 三片落地，每片带测试**（见下）。
-   决策记录（2026-12-30）：**已落**：A 片 `2baa1ba` + `f531b25`、B 片 `afd8b3f`（`IdfFtsSearch` + `build_fts` + 单测 / DB 集成）、C 片 = §8：第 1–4 步 ✓（2026-12-30），第 5 步翻默认值已拍板、独立提交。
+   决策记录（2026-12-30）：**已落**：A 片 `2baa1ba` + `f531b25`、B 片 `afd8b3f`（`IdfFtsSearch` + `build_fts` + 单测 / DB 集成）、C 片 = §8：第 1–4 步 ✓（2026-12-30），第 5 步翻默认值 **已落 `8ba1285`**（2026-12-30）；其间口径小修 `138299e`（§7 ① `route_accuracy` 跳过未路由条目、`rebuild` 补缺措辞、`__main__` 同 loop）、hard golden 入库 `fe8dc84`（`eval/golden_hard.jsonl`）。
    - 事实：FtsSearcher 协议无降级通道，_road 把异常记 fts_failed 并丢弃该路；PGFtsSearch 的池 SQL 可复用；HybridRetriever 构造点不在 lifespan / api/deps / retriever __init__ / services/chat（RAG 直答已退役，检索走 Agent knowledge_search 工具）；删除在 services/documents.py delete_document（快照入回收站 + 外键级联）；fusion.py L37 仍以 RRF 分覆盖原分（§7 第二项未动，归 §9.8）。
-   - 方案：A 片）表 fts_df_stats + alembic 增量迁移 + rag/df_stats.py（stale-while-revalidate、advisory lock 防重复算、rebuild_df 脚本）+ stale 标记挂 index() 终点与 delete_document 事务后，置于 sync_chunks 之外；B 片）retriever/fts_idf.py 的 IdfFtsSearch（池 k·5、附录 B score、Lucene 平滑、②③ 回退池序）+ build_fts(cfg) 开关 + 可选 degraded 参数（构造时 inspect.signature 探测，协议与 _road 不动）+ 单测与 DB 集成；C 片）按 §8 灰度与 gate。
+   - 方案：A 片）表 fts_df_stats + alembic 增量迁移 + rag/df_stats.py（stale-while-revalidate、advisory lock 防重复算、rebuild = 逐租户 refresh 补缺）+ stale 标记挂 index() 终点与 delete_document 事务后，置于 sync_chunks 之外；B 片）retriever/fts_idf.py 的 IdfFtsSearch（池 k·5、附录 B score、Lucene 平滑、②③ 回退池序）+ build_fts(cfg) 开关 + 可选 degraded 参数（构造时 inspect.signature 探测，协议与 _road 不动）+ 单测与 DB 集成；C 片）按 §8 灰度与 gate。
    - 影响：rrf_fuse / rrf_k / reranker / 切块不动；SQL 侧排序仍为非目标；A 片开工前先 alembic heads 定头、grep 定构造点，不按推算写。
 9.6 idf 打分是否计入标题词：PlanB 的 score(h) 只数 metadata[content]；索引侧（models.py L151）标题词权重为正文 2.5 倍。计入 / 不计入 / 标题单列，待定。
 9.7 _road 对空 FTS 路记 fts_empty 日志（现状：PlanB 池空返回 []，无日志）——**已定：要，已落 `dcb90ee`**（见下）。
