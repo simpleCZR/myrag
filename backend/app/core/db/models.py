@@ -172,6 +172,24 @@ class Chunk(Base):
 
     doc = relationship("Document", back_populates="chunks", lazy="raise")
 
+class FtsDfStat(Base):
+    """每租户 df 物化（a′，§9.4）。只由 rag/df_stats.py 读写；stale-while-revalidate 的标记位。
+
+    一租户一行：df = 词元 → 含该词元的子块数（ts_stat 的 ndistinct；标题词也在内，打分是否计入见 §9.6）。
+    RLS 在迁移里（同 b7e2c4d81a90）；这里只对齐列与非空约束，与迁移文件互为对账。
+    """
+
+    __tablename__ = "fts_df_stats"
+    __table_args__ = (
+        _tenant_not_empty(),
+    )
+
+    tenant_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    ndoc_total: Mapped[int] = mapped_column(Integer, nullable=False)
+    df: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    built_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    stale: Mapped[bool] = mapped_column(Boolean, server_default="false", nullable=False)
+
 
 # ───────────────────────── 5. sessions ──────────────────────
 # 会话三层模型：session → turn → tool_calls；agent 任务横挂在 session 之上

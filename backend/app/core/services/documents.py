@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import session_scope
 from app.core.db.models import DocStatus, Document, KnowledgeBase
+from app.core.rag import df_stats
 from app.core.queue import IndexJob, TaskQueue
 from app.storage import ObjectStore, object_key
 from app.core.services import recycle
@@ -135,6 +136,7 @@ async def delete_document(tenant_id: str, doc_id: uuid.UUID, *, deleted_by: uuid
         await session.execute(
             delete(Document).where(Document.id == doc.id)
             .execution_options(synchronize_session=False))   # 分块随外键级联删除
+    await df_stats.mark_stale(tenant_id)  # 分块随外键级联删（§9.4 a′）：事务已提交再标；永不抛
     logger.info("document deleted: tenant=%s doc_id=%s kb_id=%s failures=%d",
                 tenant_id, doc_id, doc.kb_id, len(failures))
     return {"doc_id": str(doc_id), "kb_id": str(doc.kb_id), "filename": doc.filename,

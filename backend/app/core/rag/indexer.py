@@ -21,6 +21,7 @@ from sqlalchemy import select, update
 from app.core.db import session_scope
 from app.core.db.models import DocStatus, Document, KnowledgeBase
 from app.core.rag.chunking import ChunkConfig, TextChunker
+from app.core.rag import df_stats
 from app.core.rag.chunking.base import format_header, index_text
 from app.core.rag.consistency import RETRYABLE, SyncReport, SyncStep, sync_chunks
 from app.core.rag.embedders.service import TextEmbeddingService
@@ -130,6 +131,7 @@ class DocumentIndexer:
         except Exception as e:  # noqa: BLE001 —— 入库失败必须落状态，不能让文档卡在中间状态
             res.status, res.error_msg, res.failed_items = DocStatus.failed, f"{type(e).__name__}: {e}", []
         await set_status(tenant_id, doc_id, res.status, res.error_msg, res.failed_items)
+        await df_stats.mark_stale(tenant_id)  # 已提交的子块可能变（§9.4 a′）：成败都标 stale；永不抛
         return res
 
     async def _meta(self, doc_id: str, tenant_id: str):
