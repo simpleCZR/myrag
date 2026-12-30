@@ -1,3 +1,4 @@
+import logging
 import pytest
 
 from app.core.db import set_tenant
@@ -87,6 +88,28 @@ async def test_knowledge_search_maps_failures_to_text(monkeypatch):
     _fake_retriever(monkeypatch, result=RetrievalResult("q", [], (), False, None))
     out = await b.knowledge_search("q", "kb-1")
     assert "[1]" not in out                                                        # empty: no numbered hit
+
+
+async def test_both_roads_failed_is_logged_and_text_unchanged(monkeypatch, caplog):
+    _register()
+    monkeypatch.setattr(b, "kb_visible", _true)
+    _fake_retriever(monkeypatch, exc=RetrievalUnavailable("both roads down"))
+    with caplog.at_level(logging.WARNING, logger="app.core.mcp.builtin"):
+        out = await b.knowledge_search("q", "kb-1")
+    assert UNAVAILABLE in out  # 给模型的文案不变
+    recs = [r for r in caplog.records if "两路皆败" in r.getMessage()]
+    assert len(recs) == 1 and recs[0].levelname == "WARNING", caplog.text
+    msg = recs[0].getMessage()
+    assert "query='q' kb_id=kb-1: both roads down" in msg, msg  # query / kb_id / 原因都在
+
+
+async def test_retriever_not_built_is_not_logged_as_both_roads_failed(monkeypatch, caplog):
+    _register()
+    monkeypatch.setattr(b, "kb_visible", _true)
+    _fake_retriever(monkeypatch, none=True)
+    with caplog.at_level(logging.WARNING, logger="app.core.mcp.builtin"):
+        assert UNAVAILABLE in (await b.knowledge_search("q", "kb-1"))
+    assert not [r for r in caplog.records if "两路皆败" in r.getMessage()]  # 未装配不是两路皆败
 
 
 async def test_missing_tenant_context_is_reported_not_raised(monkeypatch):

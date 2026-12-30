@@ -5,6 +5,7 @@
 正文截到 SNIPPET_CHARS：命中是给模型读的，不是给前端的。"""
 from __future__ import annotations
 
+import logging
 import uuid
 
 from pydantic import BaseModel, Field
@@ -16,6 +17,7 @@ from app.core.mcp import tool_registry
 from app.core.rag.retriever import RetrievalUnavailable
 from app.core.rag.retriever.base import SearchHit, hit_text
 
+logger = logging.getLogger(__name__)
 SNIPPET_CHARS = 400                      # 每条命中给模型看的正文上限
 
 
@@ -83,7 +85,8 @@ async def knowledge_search(query: str, kb_id: str, top_k: int = 5) -> str:
         return "知识库检索暂时不可用。"
     try:
         result = await retriever.retrieve(query, kb_ids=[kb_id], top_k=top_k)
-    except RetrievalUnavailable:
+    except RetrievalUnavailable as e:
+        logger.warning("知识库检索两路皆败 query=%r kb_id=%s: %s", query, kb_id, e)  # 9.8：原因只在异常文本里，这里不留痕就没了
         return "知识库检索暂时不可用（向量与关键词两路都失败）。"
     except ValueError as e:
         return f"参数无效: {e}"
