@@ -98,7 +98,7 @@ c) 维护 df 表（需与写入链路同步：与 sync_chunks 重试交织、热
    - 影响：打分分布改变，附录 C（b 口径）的测量不沿用，落地后以 §8 golden 重测；9.3 ② 退化为守卫，措辞随 §9.5 统一。b 保留为探针口径；c 不采用。
 9.5 Python 侧先行（§4）是否同意。——**已定：同意；A→B→C 三片落地，每片带测试**（见下）。
    决策记录（2026-12-30）：**已落**：A 片 `2baa1ba` + `f531b25`、B 片 `afd8b3f`（`IdfFtsSearch` + `build_fts` + 单测 / DB 集成）、C 片 = §8：第 1–4 步 ✓（2026-12-30），第 5 步翻默认值 **已落 `8ba1285`**（2026-12-30）；其间口径小修 `138299e`（§7 ① `route_accuracy` 跳过未路由条目、`rebuild` 补缺措辞、`__main__` 同 loop）、hard golden 入库 `fe8dc84`（`eval/golden_hard.jsonl`）。
-   - 事实：FtsSearcher 协议无降级通道，_road 把异常记 fts_failed 并丢弃该路；PGFtsSearch 的池 SQL 可复用；HybridRetriever 构造点不在 lifespan / api/deps / retriever __init__ / services/chat（RAG 直答已退役，检索走 Agent knowledge_search 工具）；删除在 services/documents.py delete_document（快照入回收站 + 外键级联）；fusion.py L37 仍以 RRF 分覆盖原分（§7 第二项未动，归 §9.8）。
+   - 事实：FtsSearcher 协议无降级通道，_road 把异常记 fts_failed 并丢弃该路；PGFtsSearch 的池 SQL 可复用；HybridRetriever 构造点不在 lifespan / api/deps / retriever __init__ / services/chat（RAG 直答已退役，检索走 Agent knowledge_search 工具）；删除在 services/documents.py delete_document（快照入回收站 + 外键级联）；fusion.py L37 仍以 RRF 分覆盖原分（§7 第二项未动，另立 §7 ②，不归 9.8）。
    - 方案：A 片）表 fts_df_stats + alembic 增量迁移 + rag/df_stats.py（stale-while-revalidate、advisory lock 防重复算、rebuild = 逐租户 refresh 补缺）+ stale 标记挂 index() 终点与 delete_document 事务后，置于 sync_chunks 之外；B 片）retriever/fts_idf.py 的 IdfFtsSearch（池 k·5、附录 B score、Lucene 平滑、②③ 回退池序）+ build_fts(cfg) 开关 + 可选 degraded 参数（构造时 inspect.signature 探测，协议与 _road 不动）+ 单测与 DB 集成；C 片）按 §8 灰度与 gate。
    - 影响：rrf_fuse / rrf_k / reranker / 切块不动；SQL 侧排序仍为非目标；A 片开工前先 alembic heads 定头、grep 定构造点，不按推算写。
 9.6 idf 打分是否计入标题词：PlanB 的 score(h) 只数 metadata[content]；索引侧（models.py L151）标题词权重为正文 2.5 倍。已定 ①「计入」（60644c4）：打分侧 c 同时数 header_path 与 content，两处同一 segment()、键对齐、不乘权重；df / 表 / 迁移不动；单测 + DB 用例（真 PG 实证标题词入 df、标题命中不再沉底）；527 passed；sanity 与 tt_flip 逐条同序同分（注意：评测报告不带 header_path，hard 集上标题命中为零变化，收益未在真实语料上验证）。
@@ -108,7 +108,11 @@ c) 维护 df 表（需与写入链路同步：与 sync_chunks 重试交织、热
    - 落点细节：保留 `gather` 原始返回 `results`，`roads` 仍过滤 `None`；`results[-1] == []` 时 `logger.info("fts_empty …")`，放在「两路皆败」的 `raise` 之后。`fts.py` 三处 `return []`（查询侧两处 / 池空一处）暂不细分。
    - 测试 +3：空结果留痕且 `degraded == ()` / 有命中不记 / 失败不是空（`None` ≠ `[]`）。
    - 顺带：`fts.py` L2 docstring 已改为「header_seg(A) + content_seg(B)」（A 片内，`app/core/rag/retriever/fts.py`）；「两路皆败」的 `_failed` 原因已进异常文本、`hybrid` 层无 warning → 新增 9.8。
-9.8 两路皆败路径的 warning：`retrieve()` 在 `raise RetrievalUnavailable` 之前不打 `degraded` 日志（原因已在异常文本；`eval/test_runner.py` 断言 `degraded == ()`）。是否在 raise 前补 warning、或把原因挂到异常属性。待定。
+9.8 两路皆败路径的 warning：`retrieve()` 在 `raise RetrievalUnavailable` 之前不打 `degraded` 日志（原因已在异常文本；`eval/test_runner.py` 断言 `degraded == ()`）。——__已定：要，b 已落 "99ab15c"__（见下）。
+  落地记录（2026-12-30）：__已落，commit "99ab15c"__（2 files，+27/−1；全量 529 passed）。
+- 事实：_road 只 append 不记日志；retrieve() 的 warning 循环在 raise 之后；生产唯一捕获点 mcp/builtin.py 的 except RetrievalUnavailable 不绑定异常、不记日志（该文件原无 logger）→ 两路皆败零痕迹；评测路径 eval/runner.py 已把原因记进 error 字段，不动。
+- 定稿 b：捕获点 "as e" + logger.warning("知识库检索两路皆败 query=%r kb_id=%s: %s", query, kb_id, e)（补 import logging + logger）；对模型文案、degraded、异常文本、_road、kb 不可见 / 未装配两支不动。a（raise 前补 warning）不做（评测已有 error 字段，避免一次故障两行日志）；c（异常属性）不做（调用方只用文本）。
+- 测试 +2（两路皆败恰好一条 WARNING，含 query / kb_id / 原因且文案不变 / 未装配不记为两路皆败）。本行上文「归 §9.8」改为「另立 §7 ②」，两件事分开。
 
 ## 10. 不采纳 / 否决（保留证据）
 - rrf_k 60 → 0/10：**不采纳（已定）**。好路零效应；坏路 k=60 在 8 格全部最差、k=0 把逆序 hard sem 0.21→0.59、现实 hard sem 0.26→0.48。理由：语料依赖，向量首位较差语料未测；idf 落地后坏路收窄。H17 结论保留。
