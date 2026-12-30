@@ -83,7 +83,7 @@ async def test_switch_off_is_plain_pgfts_and_stale_stats_still_rerank(engine):
         await df_stats.refresh(T)
         base = [h.metadata["content"] for h in await PGFtsSearch(lambda: session_scope(T)).search(QUERY, 3, await _kb_ids(doc))]
         off = build_fts(T, lambda: session_scope(T), cfg=OFF)
-        assert type(off) is PGFtsSearch  # 默认关：还是原来的读路径
+        assert type(off) is PGFtsSearch  # 显式关：还是原来的读路径
         assert [h.metadata["content"] for h in await off.search(QUERY, 3, await _kb_ids(doc))] == base
         await df_stats.mark_stale(T)  # stale：先拿旧值重排，不算降级（§6）
         deg: list[str] = []
@@ -95,4 +95,24 @@ async def test_switch_off_is_plain_pgfts_and_stale_stats_still_rerank(engine):
     finally:
         await _drop_doc(doc)
         await _settle(T)
+        await _clear_stats()
+
+
+async def test_title_only_match_is_scored_not_sunk(engine):
+    # §9.6：df 的键含标题词，打分侧也数标题。第 1 块「申请」只在标题里、第 0 块在正文里：
+    # 只数正文时第 1 块 0 分被沉底；数标题后两块并列（c=1）保持池序（ts_rank_cd 标题 A 权重 → 第 1 块在前）。
+    doc = await _make_doc()
+    try:
+        writes = [_write(doc, 0, "申请 流程"), _write(doc, 1, "显卡 其他")]
+        assert isinstance(writes[1].metadata, dict)
+        writes[1].metadata["header_path"] = "申请"
+        await PgChunkSyncBackend(T).apply(writes, [])
+        await df_stats.refresh(T)
+        st = await df_stats.get_stats(T)
+        assert st.ndoc == 2 and st.ndf.get("申请") == 2 and st.ndf.get("流程") == 1  # df 把标题词也算上了
+        hits = await build_fts(T, lambda: session_scope(T), cfg=ON).search("申请", 2, await _kb_ids(doc), [])
+        assert [h.metadata["content"] for h in hits] == ["显卡 其他", "申请 流程"]
+        assert hits[0].metadata["header_path"] == "申请"
+    finally:
+        await _drop_doc(doc)
         await _clear_stats()

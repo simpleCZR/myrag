@@ -133,6 +133,16 @@ def test_tie_keeps_pool_order(monkeypatch):
     assert [x.id for x in out] == ["c3", "c1", "c2"]
 
 
+def test_header_tokens_count_like_df(monkeypatch):
+    # §9.6：df 的键来自 tsv = header_seg + content_seg（标题词计入 df）；打分侧同样数标题。
+    # 两块正文都没有查询词；c1 的标题有、c2 没有。只数正文时两块全 0 分、保持池序（c2 在前）
+    h1 = SimpleNamespace(id="c1", score=1.0, metadata={"content": "无关", "header_path": "年假 申请"})
+    h2 = SimpleNamespace(id="c2", score=1.0, metadata={"content": "无关"})
+    stub_pool(monkeypatch, [h2, h1])
+    out = asyncio.run(make(stats({"年假": 1, "申请": 1}, 100)).search("年假 申请", 2, ["kb"], []))
+    assert [h.id for h in out] == ["c1", "c2"]
+    assert out[0].score == 1.0  # SearchHit.score 仍是原值
+
 def test_stats_called_with_explicit_tenant(monkeypatch):
     calls = []
     stub_pool(monkeypatch, [hit(1, "苹果")])

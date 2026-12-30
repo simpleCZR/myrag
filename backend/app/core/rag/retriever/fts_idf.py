@@ -6,7 +6,7 @@
 统计来自 fts_df_stats（A 片）。拿不到统计（DfStatsUnavailable / 其他异常 / N = 0）→ 回退池序并记
 degraded（fts_idf_unavailable / fts_idf_failed），检索本身不失败（§6）。
 df 的键是 to_tsvector('simple', …) 的词元（小写），而 segment() 不转小写：查询词与正文计数两侧都 .lower()。
-score 只数 h.metadata['content']（附录 B 口径；df 含标题词的不对称留待 9.6）。并列保持池序（稳定排序）。
+score 只数 h.metadata['content']（§9.6，2026-12-30：df 的键来自 tsv = header_seg + content_seg，标题词计入 df；打分侧同样数 header_path，两处同一 segment()，键对齐；计数不乘权重）。并列保持池序（稳定排序）。
 """
 
 from __future__ import annotations
@@ -81,6 +81,7 @@ class IdfFtsSearch(PGFtsSearch):
             if c is None:
                 meta = getattr(h, "metadata", None) or {}
                 c = Counter(t.lower() for t in segment(meta.get("content") or "") if t)
+                c.update(t.lower() for t in segment(meta.get("header_path") or "") if t)  # §9.6：df 含标题词，打分侧同样数标题（同一 segment()，不乘权重）
                 counts[key] = c
             return sum(idf[t] * c[t] / (c[t] + 1) for t in toks if c[t])
 

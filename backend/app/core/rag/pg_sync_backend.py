@@ -29,7 +29,7 @@ def _u(value) -> uuid.UUID:
 def fill_row(row: Chunk, w: ChunkWrite) -> Chunk:
     """把一次写入落到 Chunk 行上。纯函数，不碰数据库。
 
-    content 是干净的正文；header_path 进 metadata，由监听器并进 content_seg。没有标题的块不写这个键，
+    content 是干净的正文；header_path 进 metadata，由监听器并进 header_seg（标题 A、正文 B，合成 tsv）。没有标题的块不写这个键，
     metadata 只剩 kb_id。"""
     start, end = _req(w.metadata, "text_offset", w)
     row.chunk_type = ChunkType(w.metadata.get("chunk_type", "text"))
