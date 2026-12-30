@@ -91,12 +91,26 @@ def session_node(state: AgentState) -> dict:
     return {"messages": messages, "prompt_ver": version}
 
 
+
+def _over_budget(state: AgentState) -> bool:
+    """预算边界（红线 26 第四道）：本轮累计 token（进+出）>= agent.max_turn_tokens。
+    触顶不再调决策模型、也不调 finalize——再调一次就是绕过预算；答案为空、stop_reason=forced。"""
+    return state.get("token_in", 0) + state.get("token_out", 0) >= get_settings().agent.max_turn_tokens
+
+
+def _budget_exhausted(state: AgentState) -> dict:
+    """与墙钟触顶同一出口（§3.5.3）：forced + degraded_flags 追加 turn_budget_flag；route 由已发生的工具决定。"""
+    route = route_for(s["name"] for s in state.get("steps", ()))
+    return {"stop_reason": StopReason.forced.value, "route": getattr(route, "value", route),
+            "degraded_flags": list(state.get("degraded_flags") or []) + [get_settings().agent.turn_budget_flag]}
 async def agent_node(state: AgentState, config: RunnableConfig) -> dict:
     """一步决策：决策模型（decision_model）+ 当前角色可见的工具（config.configurable.role）。
     不调工具 = 收尾（final）：用过工具且 answer_model 不同时，由 answer_model 出最终回答。调工具 = 记一步 running。"""
     cfg = get_settings().agent
     role = (config.get("configurable") or {}).get("role", "")
     steps = list(state.get("steps", ()))
+    if _over_budget(state):                      # 预算触顶（红线 26）：不调模型，直接收尾
+        return _budget_exhausted(state)
     tools = registry.tools_for(role)
     model = _model(cfg.decision_model)
     bound = model.bind_tools(tools) if tools else model

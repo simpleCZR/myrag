@@ -113,6 +113,8 @@ class AgentConfig(BaseModel):
     node_timeout_seconds: int = 30 # 单节点超时
     turn_timeout_seconds: int = 120 # 一轮的墙钟上限
     llm_max_concurrency: int = Field(4, ge=1) # LLM 并发闸（§2.5.2）
+    max_turn_tokens: int = Field(20000, ge=1000)    # 一轮 token 预算（红线 26 第四道）：进+出累计触顶即强制收尾，不调 finalize
+    turn_budget_flag: str = "token_budget"          # degraded_flags / turns.degraded 里的标签
     decision_model: Literal["light", "strong"] = "light"   # 3.5.1: role driving every agent_node step
     answer_model: Literal["light", "strong"] = "strong"    # 3.5.1: role used only for the final answer
     checkpoint_retention_days: int = 7 # 已结束轮次的 checkpoint 保留期
