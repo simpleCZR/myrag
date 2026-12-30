@@ -25,6 +25,8 @@ from app.core.services.approval_timeout import approval_timeout_loop
 from app.core.services.checkpoint_cleanup import checkpoint_cleanup_loop
 from app.core.queue.redis import RedisLock
 from app.core.logging_setup import configure_logging
+from app.core.mcp.manager import McpManager
+from app.core.db import current_tenant  # 模块路径取自 builtin.py
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +87,17 @@ async def _startup_reconcile(queue) -> None:
                 len(report.found), report.enqueued, report.deferred)
 
 
+def _mcp_transport_factory(cfg):
+    from app.core.mcp.transport import build_transport  # MB-4 提供；延迟导入避免模块级耦合
+
+    return build_transport(cfg)
+
+
+def _tenant_id_provider():
+    # 未登录等无租户上下文时可能抛错或返回 None：manager 把异常当作“不带租户”
+    return getattr(current_tenant(), "id", None)
+
+
 @asynccontextmanager
 async def lifespan(app):
     configure_logging(level=get_settings().logging.level, fmt=get_settings().logging.fmt)
@@ -110,6 +123,10 @@ async def lifespan(app):
             interval=settings.agent.hitl.scan_interval_seconds, lock=_approval_lock(settings)))
         checkpoint_task = asyncio.create_task(checkpoint_cleanup_loop(
             interval=settings.agent.checkpoint_cleanup_interval_seconds, lock=_checkpoint_lock(settings)))
+        # MCP（§3.5.8）：servers 为空时零行为；单服务握手失败只降级（warning），不拒绝启动
+        mcp_manager = McpManager(settings.mcp, _mcp_transport_factory, tenant_provider=_tenant_id_provider)
+        app.state.mcp_manager = mcp_manager  # 管理接口/健康检查读 snapshot()
+        await mcp_manager.start()
         yield
 
     finally:
@@ -127,4 +144,7 @@ async def lifespan(app):
             except (asyncio.TimeoutError, asyncio.CancelledError):
                 worker_task.cancel()     # 超时：正在处理的文档停在中间状态，下次启动对账补
         reset_queue()
+        mcp_manager = getattr(app.state, "mcp_manager", None)  # 启动期更早抛异常时可能没挂上
+        if mcp_manager is not None:
+            await mcp_manager.close()  # 注销 MCP 工具；幂等；每会话最多等 CLOSE_TIMEOUT
         await dispose_engine()
