@@ -73,3 +73,4 @@ retrieval:
   enable_rerank: true
   fts_lang_config: simple      # 方案 B 固定 simple，与 chunks.tsv 的 DDL 一致
   fts_segmenter: jieba
+  fts_idf: false # 9.5 B 片：FTS 池内 idf 重排开关；默认关，§8 灰度 gate（对比 off/on 四数）通过后再开

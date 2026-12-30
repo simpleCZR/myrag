@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -40,6 +41,7 @@ class HybridRetriever:
         self.reranker, self.gpu = reranker, gpu
         self.config = config or get_settings().retrieval   # 测试显式注入，生产走配置链
 
+        self._fts_takes_degraded = "degraded" in inspect.signature(self.fts.search).parameters  # 9.5 B 片：探测可选参数；协议与 _road 不动
     async def retrieve(self, query: str, *, kb_ids: Sequence[str], top_k: int | None = None,
                        rerank: bool | None = None) -> RetrievalResult:
         kb_ids = list(kb_ids)
@@ -55,7 +57,7 @@ class HybridRetriever:
         degraded: list[str] = []
 
         embedded = await self._query_vector(query, degraded)
-        tasks = [asyncio.create_task(self._road(HitSource.FTS, self.fts.search(query, cfg.fts_top_k, kb_ids), degraded))]
+        tasks = [asyncio.create_task(self._road(HitSource.FTS, self._search_fts(query, cfg.fts_top_k, kb_ids, degraded), degraded))]
         if embedded is not None:
             vec, emb_model = embedded
             tasks.insert(0, asyncio.create_task(
@@ -97,6 +99,12 @@ class HybridRetriever:
         except Exception as e:                                # noqa: BLE001
             degraded.append(f"vector_disabled: 查询向量化失败 {type(e).__name__}: {e}")
             return None
+
+    async def _search_fts(self, query, k, kb_ids, degraded):
+        """FTS 路调用：带可选 degraded 形参的 search（IdfFtsSearch）才传；老实现按老签名调。"""
+        if self._fts_takes_degraded:
+            return await self.fts.search(query, k, kb_ids, degraded)
+        return await self.fts.search(query, k, kb_ids)
 
     async def _road(self, source: HitSource, aw, degraded: list[str]) -> list[SearchHit] | None:
         try:

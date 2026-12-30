@@ -11,7 +11,7 @@ from app.core.models import factory
 from app.core.rag.embedders.service import TextEmbeddingService
 from app.core.rag.gpu_manager import get_gpu_manager
 from app.core.rag.retriever import HybridRetriever
-from app.core.rag.retriever.fts import PGFtsSearch
+from app.core.rag.retriever.fts_idf import build_fts
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +35,7 @@ def build_retriever(tenant_id: str) -> HybridRetriever | None:
             except Exception as e:  # noqa: BLE001 —— 装不上只走关键词路，运行时记降级
                 logger.warning("向量库不可用（%s: %s）：检索只走关键词路", type(e).__name__, e)
         # PGFtsSearch 默认读当前租户上下文，而 session_scope 退出时会把它清掉，所以显式给作用域
-        return HybridRetriever(embedder, vector, PGFtsSearch(lambda: session_scope(tenant_id)),
+        return HybridRetriever(embedder, vector, build_fts(tenant_id, lambda: session_scope(tenant_id)),
                                reranker=factory.get_reranker(), gpu=get_gpu_manager())
     except Exception as e:  # noqa: BLE001 —— 配置问题按检索不可用处理
         logger.error("检索器装配失败（%s: %s）", type(e).__name__, e)

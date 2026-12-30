@@ -1,5 +1,5 @@
 """PG 全文检索路（FTS road）。只读。
-- 数据来源：chunks.tsv（生成列，基于 chunks.content_seg）+ documents.kb_id；kb_id 永远参与过滤，RLS 由 session_scope 生效。
+- 数据来源：chunks.tsv（生成列，基于 chunks.header_seg(A) + content_seg(B)）+ documents.kb_id；kb_id 永远参与过滤，RLS 由 session_scope 生效。
 - 分词：查询词与索引用同一个 segment()（方案 B）；词间 OR，由 ts_rank_cd 排序。
 - 安全：to_tsquery 的词元全部来自分词器并加引号转义，用户输入不会变成查询语法。
 - 返回的 metadata 与向量路对齐：content 是干净正文，header_path 是字符串，页码是 page_start / page_end。
