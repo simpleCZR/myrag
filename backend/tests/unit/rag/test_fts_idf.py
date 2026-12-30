@@ -161,21 +161,23 @@ def test_pool_limit_in_sql_is_k5():
 
 
 def test_build_fts_switch(monkeypatch):
-    off = build_fts(T, lambda: None, cfg=RetrievalConfig())
-    assert type(off) is PGFtsSearch  # 默认关：与原来的 PGFtsSearch(...) 一致
+    off = build_fts(T, lambda: None, cfg=RetrievalConfig(fts_idf=False))
+    assert type(off) is PGFtsSearch  # 显式关：与原来的 PGFtsSearch(...) 一致
     off2 = build_fts(T, lambda: None, cfg=RetrievalConfig(fts_idf=True, fts_segmenter="none"))
     assert type(off2) is PGFtsSearch  # 分词器不是 jieba：不开
     on = build_fts(T, lambda: None, cfg=RetrievalConfig(fts_idf=True))
     assert type(on) is IdfFtsSearch and on._tenant_id == T and on._stats is mod.get_stats
-    assert type(build_fts(T, cfg=RetrievalConfig())) is PGFtsSearch  # 不传作用域也能装配（关着时不碰库）
+    assert type(build_fts(T, cfg=RetrievalConfig(fts_idf=False))) is PGFtsSearch  # 显式关：不传作用域也能装配（关着时不碰库）
+    assert type(build_fts(T, cfg=RetrievalConfig())) is IdfFtsSearch  # 默认开：不传作用域也能装配（构造期不碰库，首查询才取 df）
     monkeypatch.setattr(mod, "get_settings", lambda: SimpleNamespace(retrieval=RetrievalConfig(fts_idf=True)))
     assert type(build_fts(T, lambda: None)) is IdfFtsSearch  # 不传 cfg：走 get_settings()
 
 
 def test_settings_field_is_registered():
-    assert RetrievalConfig().fts_idf is False
-    # pydantic extra='ignore'：字段没进模型时这里会是 False 而不是报错
+    assert RetrievalConfig().fts_idf is True
+    # pydantic extra='ignore'：默认开（2026-12-30）；字段没进模型时这里是 False 或 AttributeError，都不等于 True
     assert Settings(retrieval={"fts_idf": True}).retrieval.fts_idf is True
+    assert Settings(retrieval={"fts_idf": False}).retrieval.fts_idf is False  # 关的入口仍在
 
 
 def test_hybrid_dispatches_on_probe():

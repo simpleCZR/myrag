@@ -25,7 +25,7 @@ async def _kb_ids(doc) -> list[str]:
         kb = (await s.execute(text("select kb_id from documents where id = :d"), {"d": doc})).scalar()
     return [str(kb)]
 ON = RetrievalConfig(fts_idf=True, fts_lang_config="simple", fts_segmenter="jieba")
-OFF = RetrievalConfig()
+OFF = RetrievalConfig(fts_idf=False)  # 默认已开（2026-12-30），显式关
 
 
 @pytest.fixture

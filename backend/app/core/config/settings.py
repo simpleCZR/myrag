@@ -94,7 +94,7 @@ class RetrievalConfig(BaseModel):
     enable_grader: bool = False # 检索纠错（1-10）：多一次模型调用，评测证明收益再开
     fts_lang_config: str = "simple"               # 必须与建 FTS 索引的 to_tsvector 配置一致
     fts_segmenter: Literal["jieba", "none"] = "jieba"     # "none" = 不分词，查询走 websearch_to_tsquery
-    fts_idf: bool = False # 9.5 B 片：FTS 池内按 idf 重排（IdfFtsSearch）；默认关，§8 灰度通过后再开；fts_segmenter 非 jieba 时无效
+    fts_idf: bool = True # 9.5 B 片：FTS 池内按 idf 重排（IdfFtsSearch）；默认开（2026-12-30 翻开），§8 五次评测 gate 全过；fts_segmenter 非 jieba 时无效
 
 class UploadConfig(BaseModel):
     """上传约束（§3.2 的 40002）。白名单是解析器能处理的扩展名，换解析器时跟着改。"""
