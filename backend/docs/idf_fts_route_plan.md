@@ -108,10 +108,10 @@ c) 维护 df 表（需与写入链路同步：与 sync_chunks 重试交织、热
    - 落点细节：保留 `gather` 原始返回 `results`，`roads` 仍过滤 `None`；`results[-1] == []` 时 `logger.info("fts_empty …")`，放在「两路皆败」的 `raise` 之后。`fts.py` 三处 `return []`（查询侧两处 / 池空一处）暂不细分。
    - 测试 +3：空结果留痕且 `degraded == ()` / 有命中不记 / 失败不是空（`None` ≠ `[]`）。
    - 顺带：`fts.py` L2 docstring 已改为「header_seg(A) + content_seg(B)」（A 片内，`app/core/rag/retriever/fts.py`）；「两路皆败」的 `_failed` 原因已进异常文本、`hybrid` 层无 warning → 新增 9.8。
-9.8 两路皆败路径的 warning：`retrieve()` 在 `raise RetrievalUnavailable` 之前不打 `degraded` 日志（原因已在异常文本；`eval/test_runner.py` 断言 `degraded == ()`）。——__已定：要，b 已落 "99ab15c"__（见下）。
-  落地记录（2026-12-30）：__已落，commit "99ab15c"__（2 files，+27/−1；全量 529 passed）。
+9.8 两路皆败路径的 warning：`retrieve()` 在 `raise RetrievalUnavailable` 之前不打 `degraded` 日志（原因已在异常文本；`eval/test_runner.py` 断言 `degraded == ()`）。——__已定：要，b 已落 `99ab15c`__（见下）。
+  落地记录（2026-12-30）：__已落，commit `99ab15c`__（2 files，+27/−1；全量 529 passed）。
 - 事实：_road 只 append 不记日志；retrieve() 的 warning 循环在 raise 之后；生产唯一捕获点 mcp/builtin.py 的 except RetrievalUnavailable 不绑定异常、不记日志（该文件原无 logger）→ 两路皆败零痕迹；评测路径 eval/runner.py 已把原因记进 error 字段，不动。
-- 定稿 b：捕获点 "as e" + logger.warning("知识库检索两路皆败 query=%r kb_id=%s: %s", query, kb_id, e)（补 import logging + logger）；对模型文案、degraded、异常文本、_road、kb 不可见 / 未装配两支不动。a（raise 前补 warning）不做（评测已有 error 字段，避免一次故障两行日志）；c（异常属性）不做（调用方只用文本）。
+- 定稿 b：捕获点 `as e` + `logger.warning("知识库检索两路皆败 query=%r kb_id=%s: %s", query, kb_id, e)`（补 import logging + logger）；对模型文案、degraded、异常文本、_road、kb 不可见 / 未装配两支不动。a（raise 前补 warning）不做（评测已有 error 字段，避免一次故障两行日志）；c（异常属性）不做（调用方只用文本）。
 - 测试 +2（两路皆败恰好一条 WARNING，含 query / kb_id / 原因且文案不变 / 未装配不记为两路皆败）。本行上文「归 §9.8」改为「另立 §7 ②」，两件事分开。
 
 ## 10. 不采纳 / 否决（保留证据）
