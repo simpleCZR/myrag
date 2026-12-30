@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from app.core.config.settings import get_settings
 from app.core.db import session_scope
 from app.core.db.models import Chunk, DocStatus, Document, Recycle
+from app.core.db.models import Trace
 
 logger = logging.getLogger(__name__)
 
@@ -103,4 +104,25 @@ async def purge_expired(*, now: datetime | None = None) -> int:
                 .execution_options(synchronize_session=False))).rowcount
     if removed:
         logger.info("recycle purged: rows=%d", removed)
+    return removed
+
+
+
+async def purge_traces(*, now: datetime | None = None) -> int:
+    """删掉超过 settings.trace_retention_days 的 trace 行，返回删了几行。没有 migration_url 时抛 RuntimeError。
+    固定 DELETE、只碰 traces 表：红线 24 第四个跨租户例外——语句里不带任何来自请求的值，日期上限由配置给。"""
+    url = get_settings().database.migration_url
+    if not url:
+        raise RuntimeError("trace 清理需要 database.migration_url：跨租户删除要用不受 RLS 约束的角色")
+    cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=get_settings().trace_retention_days)
+    engine = create_async_engine(url)
+    try:
+        async with engine.begin() as conn:
+            removed = (await conn.execute(
+                delete(Trace).where(Trace.created_at < cutoff)
+                .execution_options(synchronize_session=False))).rowcount
+    finally:
+        await engine.dispose()
+    if removed:
+        logger.info("traces purged: rows=%d", removed)
     return removed

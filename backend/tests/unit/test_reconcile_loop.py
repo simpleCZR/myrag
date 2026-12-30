@@ -62,6 +62,7 @@ async def test_loop_runs_repeatedly_and_stops_when_cancelled(monkeypatch):
         calls.append(1)
 
     monkeypatch.setattr(loop, "requeue_stuck", fake)
+    monkeypatch.setattr(loop, "purge_traces", lambda: asyncio.sleep(0))  # 节奏测试不连真库：purge_traces 也替身掉
     t = asyncio.create_task(loop.reconcile_loop(LocalQueue(), interval=0.05, older_than=timedelta(0)))
     await asyncio.sleep(0.17)
     t.cancel()

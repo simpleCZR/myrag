@@ -15,7 +15,7 @@ from app.core.db.models import DocStatus
 from app.core.queue.base import QueueClosed
 from app.core.queue.redis import RedisLock
 from app.core.services.reconcile import ReconcileReport, requeue_stuck
-from app.core.services.recycle import purge_expired
+from app.core.services.recycle import purge_expired, purge_traces
 
 logger = logging.getLogger(__name__)
 
@@ -23,13 +23,14 @@ STUCK_STATES = (DocStatus.uploading, DocStatus.parsing, DocStatus.indexing)
 
 
 async def run_once(queue, *, older_than: timedelta, lock: RedisLock | None = None) -> ReconcileReport | None:
-    """跑一轮：先重排卡住的文档，再清过期的回收站快照。没拿到锁返回 None。"""
+    """跑一轮：先重排卡住的文档，再清过期的回收站快照和到期的 trace。没拿到锁返回 None。"""
     if lock is not None and not await lock.acquire():
         logger.info("periodic reconcile skipped: 另一个副本持有对账锁")
         return None
     try:
         report = await requeue_stuck(enqueue=queue.enqueue, older_than=older_than, states=STUCK_STATES)
         await _purge_recycle()
+        await _purge_traces()
         return report
     finally:
         if lock is not None:
@@ -45,6 +46,16 @@ async def _purge_recycle() -> None:
     except Exception:  # noqa: BLE001
         logger.exception("recycle purge failed")
 
+
+
+async def _purge_traces() -> None:
+    """trace 到期清除（红线 24 第四个跨租户例外：固定 DELETE、只碰 traces）。失败只记日志，不影响本轮对账的结果，下一轮再清。"""
+    try:
+        await purge_traces()
+    except RuntimeError as e:  # 没配 migration_url
+        logger.warning("trace purge skipped: %s", e)
+    except Exception:  # noqa: BLE001
+        logger.exception("trace purge failed")
 
 
 async def reconcile_loop(queue, *, interval: float, older_than: timedelta,

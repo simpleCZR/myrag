@@ -296,7 +296,7 @@ class Memory(Base):
 
 
 # ───────────────────────── 8. traces ────────────────────────
-# trace 保留期（如 30 天）由 pg_cron/清理任务删除；本表只管写入
+# trace 保留期由 reconcile_loop._purge_traces → recycle.purge_traces 按 settings.trace_retention_days 删（仓库内实现，不依赖外部清理任务）；本表只管写入
 class Trace(Base):
     __tablename__ = "traces"
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
