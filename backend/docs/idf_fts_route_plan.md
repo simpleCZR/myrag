@@ -54,7 +54,7 @@ c) 维护 df 表（需与写入链路同步：与 sync_chunks 重试交织、热
 
 ## 7. 可观测性配套（与落地同批）
 - `route_accuracy` 口径修正（idf 路排除带 `fts_idf_*` 降级的样本）；
-- `hits.score` 不再被 RRF 分覆盖（fusion.py L37），保留原始分到 hits 字段；
+- `hits.score` 不再被 RRF 分覆盖（fusion.py L39），保留原始分到 hits 字段；——**已定：不做（2026-12-30，§7 ② 关闭）**：`score` 在 `rrf_fuse`（L39）改为 RRF 分、再经 `apply_rerank` 改为 reranker 分，生产默认下模型与报告看到的都是 reranker 分；两路原分（相似度 / ts_rank_cd 或 idf 分）不可比，不能放回 `score`；指标只按名次。需要路级诊断时另立：`SearchHit` 加 `road` / `raw_score`（协议不动）。
 - `_road` 对 None 路记日志——已闭合（9.7 `fts_empty` + degraded warning）。
 均在 eval/日志层，不碰检索逻辑。
 
@@ -98,7 +98,7 @@ c) 维护 df 表（需与写入链路同步：与 sync_chunks 重试交织、热
    - 影响：打分分布改变，附录 C（b 口径）的测量不沿用，落地后以 §8 golden 重测；9.3 ② 退化为守卫，措辞随 §9.5 统一。b 保留为探针口径；c 不采用。
 9.5 Python 侧先行（§4）是否同意。——**已定：同意；A→B→C 三片落地，每片带测试**（见下）。
    决策记录（2026-12-30）：**已落**：A 片 `2baa1ba` + `f531b25`、B 片 `afd8b3f`（`IdfFtsSearch` + `build_fts` + 单测 / DB 集成）、C 片 = §8：第 1–4 步 ✓（2026-12-30），第 5 步翻默认值 **已落 `8ba1285`**（2026-12-30）；其间口径小修 `138299e`（§7 ① `route_accuracy` 跳过未路由条目、`rebuild` 补缺措辞、`__main__` 同 loop）、hard golden 入库 `fe8dc84`（`eval/golden_hard.jsonl`）。
-   - 事实：FtsSearcher 协议无降级通道，_road 把异常记 fts_failed 并丢弃该路；PGFtsSearch 的池 SQL 可复用；HybridRetriever 构造点不在 lifespan / api/deps / retriever __init__ / services/chat（RAG 直答已退役，检索走 Agent knowledge_search 工具）；删除在 services/documents.py delete_document（快照入回收站 + 外键级联）；fusion.py L37 仍以 RRF 分覆盖原分（§7 第二项未动，另立 §7 ②，不归 9.8）。
+   - 事实：FtsSearcher 协议无降级通道，_road 把异常记 fts_failed 并丢弃该路；PGFtsSearch 的池 SQL 可复用；HybridRetriever 构造点不在 lifespan / api/deps / retriever __init__ / services/chat（RAG 直答已退役，检索走 Agent knowledge_search 工具）；删除在 services/documents.py delete_document（快照入回收站 + 外键级联）；fusion.py L39 仍以 RRF 分覆盖原分（§7 ② 已关闭：不做，不归 9.8）。
    - 方案：A 片）表 fts_df_stats + alembic 增量迁移 + rag/df_stats.py（stale-while-revalidate、advisory lock 防重复算、rebuild = 逐租户 refresh 补缺）+ stale 标记挂 index() 终点与 delete_document 事务后，置于 sync_chunks 之外；B 片）retriever/fts_idf.py 的 IdfFtsSearch（池 k·5、附录 B score、Lucene 平滑、②③ 回退池序）+ build_fts(cfg) 开关 + 可选 degraded 参数（构造时 inspect.signature 探测，协议与 _road 不动）+ 单测与 DB 集成；C 片）按 §8 灰度与 gate。
    - 影响：rrf_fuse / rrf_k / reranker / 切块不动；SQL 侧排序仍为非目标；A 片开工前先 alembic heads 定头、grep 定构造点，不按推算写。
 9.6 idf 打分是否计入标题词：PlanB 的 score(h) 只数 metadata[content]；索引侧（models.py L151）标题词权重为正文 2.5 倍。已定 ①「计入」（60644c4）：打分侧 c 同时数 header_path 与 content，两处同一 segment()、键对齐、不乘权重；df / 表 / 迁移不动；单测 + DB 用例（真 PG 实证标题词入 df、标题命中不再沉底）；527 passed；sanity 与 tt_flip 逐条同序同分（注意：评测报告不带 header_path，hard 集上标题命中为零变化，收益未在真实语料上验证）。
