@@ -13,6 +13,7 @@ from sqlalchemy import select
 
 from app.core.db import current_tenant, session_scope
 from app.core.db.models import KnowledgeBase
+from app.core.config.settings import get_settings
 from app.core.mcp import tool_registry
 from app.core.rag.retriever import RetrievalUnavailable
 from app.core.rag.retriever.base import SearchHit, hit_text
@@ -37,6 +38,9 @@ class KnowledgeSearchArgs(BaseModel):
 
 class ListKnowledgeBasesArgs(BaseModel):
     pass                                  # 无参数；空模型也要给，schema 才完整
+class TableQueryArgs(BaseModel):
+    query: str = Field(description="要回答的自然语言问题；需要精确数值 / 汇总 / 时间范围时用")
+    table_name: str | None = Field(None, description="已确定要查的表名；可省略，系统按问题自动选表")
 
 
 class AskUserArgs(BaseModel):
@@ -126,6 +130,14 @@ async def list_knowledge_bases() -> str:
     return "\n".join(f"{k} {name}" for k, name in rows)
 
 
+async def table_query(query: str, table_name: str | None = None) -> str:
+    """精确数据查询（1-8）：租户来自上下文；链路在 rag.tables.query，开关关着时那边直接回「未启用」。"""
+    tenant_id = _tenant()
+    if tenant_id is None:
+        return NO_TENANT_MSG
+    from app.core.rag.tables.query import run_table_query    # 延迟 import：query 模块带 sqlglot，不在启动时加载
+    return await run_table_query(query, table_name, tenant_id)
+
 async def ask_user(question: str) -> str:
     raise AskUserRequested(question)    # 正常不会返回：节点把异常转成中断
 
@@ -137,6 +149,9 @@ def register_builtin_tools() -> list[str]:
         ("list_knowledge_bases", "列出当前租户可用的知识库 id 和名称", ListKnowledgeBasesArgs, list_knowledge_bases),
         ("ask_user", "信息不够、必须由用户决定时，向用户提一个问题并等待回答", AskUserArgs, ask_user),
     )
+    if get_settings().text2sql.enabled:      # 关着就不给模型看这个工具，省一次调用
+        specs += (("table_query", "按自然语言查询已登记的业务表，返回精确数据（只读 SELECT，结果列带注释）",
+                   TableQueryArgs, table_query),)
     for name, description, schema, fn in specs:
         if name in tool_registry.names():
             continue

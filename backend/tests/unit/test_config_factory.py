@@ -102,3 +102,27 @@ def test_agent_recursion_limit_formula():
     from app.core.config.settings import AgentConfig
     assert AgentConfig().recursion_limit == 21
     assert AgentConfig(max_steps=4).recursion_limit == 18
+
+
+def test_text2sql_defaults_degrade():
+    """1-8 未配即降级（红线 18）：默认不启用、没有业务库；护栏阈值有界。"""
+    from app.core.config.settings import DatabaseConfig, Text2SqlConfig
+    assert DatabaseConfig().business_dsns == {}
+    t = Text2SqlConfig()
+    assert t.enabled is False and t.llm_role == "light"
+    assert 100 <= t.statement_timeout_ms <= 30_000 and 1 <= t.max_rows <= 1000
+
+
+def test_text2sql_bounds_validated():
+    from app.core.config.settings import Text2SqlConfig
+    with pytest.raises(ValueError):
+        Text2SqlConfig(statement_timeout_ms=0)
+    with pytest.raises(ValueError):
+        Text2SqlConfig(max_rows=5000)
+
+
+def test_business_dsns_from_env(monkeypatch):
+    """D21a：别名 → DSN 经配置链给出；__ 路径要能落到嵌套 dict 的键上。"""
+    monkeypatch.setenv("CONFIG_ENV_database__business_dsns__erp", "postgresql+asyncpg://u:p@h:5432/erp")
+    data = load_profile()
+    assert data["database"]["business_dsns"]["erp"] == "postgresql+asyncpg://u:p@h:5432/erp"

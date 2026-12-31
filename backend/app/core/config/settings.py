@@ -35,6 +35,17 @@ class DatabaseConfig(BaseModel):
     migration_url: str | None = None
     pool_size: int = 5                    # 单机档小池
     max_overflow: int = 5
+    business_dsns: dict[str, str] = Field(default_factory=dict)   # 别名 → 业务库 DSN（1-8）；D21a：yaml 明文，只放可信配置；空 = 无精确数据路由（红线 18）
+
+
+class Text2SqlConfig(BaseModel):
+    """table_query（1-8，红线 2）：未配即降级。三道护栏在 rag/tables/sql_guard.py：只读单条 SELECT、
+    表列白名单取自 schema_registry、强制 LIMIT + SET statement_timeout；statement_timeout_ms 应小于 agent.node_timeout_seconds。"""
+
+    enabled: bool = False
+    statement_timeout_ms: int = Field(5000, ge=100)
+    max_rows: int = Field(200, ge=1, le=1000)
+    llm_role: Literal["light", "strong"] = "light"   # 走 factory（红线 23）
 
 
 class RedisConfig(BaseModel):
@@ -194,6 +205,7 @@ class Settings(BaseModel):
     agent: AgentConfig = AgentConfig()
     tools: ToolsConfig = ToolsConfig()
     mcp: McpConfig = McpConfig()
+    text2sql: Text2SqlConfig = Text2SqlConfig()
     retrieval: RetrievalConfig = RetrievalConfig()
     raw: dict[str, Any] = Field(default_factory=dict, exclude=True)
 

@@ -148,3 +148,7 @@ async def lifespan(app):
         if mcp_manager is not None:
             await mcp_manager.close()  # 注销 MCP 工具；幂等；每会话最多等 CLOSE_TIMEOUT
         await dispose_engine()
+        from app.core.rag.tables.query import dispose_business_engines    # 延迟 import：query 模块带 sqlglot，不在启动时加载
+        result = dispose_business_engines()      # 业务库小池：主库关了再关；没建过则零行为
+        if inspect.isawaitable(result):
+            await result

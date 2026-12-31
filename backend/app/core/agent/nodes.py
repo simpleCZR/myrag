@@ -27,7 +27,7 @@ STEP_RESULT_CHARS = 400      # step.result：工具输出截断给 tool_calls.re
 FINALIZE_INSTRUCTION = "步数已用完。请根据已有信息直接作答，不要再调用工具；信息不足就明说。"
 ANSWER_INSTRUCTION = "请基于以上工具结果给出最终回答，并引用出处。"
 RAG_TOOLS = frozenset({"knowledge_search", "list_knowledge_bases"})   # 只读检索类：route 记 rag
-STRUCTURED_TOOLS: frozenset[str] = frozenset()                          # Text2SQL / 表格工具登记时加名字
+STRUCTURED_TOOLS: frozenset[str] = frozenset({"table_query"})      # 结构化路线：route 记 structured
 
 
 class ModelUnavailable(RuntimeError):
@@ -184,6 +184,7 @@ async def tool_node(state: AgentState, config: RunnableConfig) -> dict:
     steps = list(state.get("steps", ()))
     results: list[ToolMessage] = []
     citations = list(state.get("citations") or ())    # 无 reducer 的键：返回全量
+    tables = list(state.get("table_results") or ())     # 同上，全量
     for call in state["messages"][-1].tool_calls or []:
         name, args, call_id = call["name"], call.get("args") or {}, call.get("id") or ""
         if name in registry.names() and registry.is_write(name):
@@ -196,12 +197,17 @@ async def tool_node(state: AgentState, config: RunnableConfig) -> dict:
                     "stop_reason": StopReason.final.value, "route": TurnRoute.clarify.value}
         _set_step(steps, call_id, status, content)
         hits = getattr(content, "hits", None)              # 只有 knowledge_search 的 SearchText 带
+        table = getattr(content, "table", None)           # 只有 table_query 的 TableText 带
+        if table:
+            tables = tables + [{"call_id": call_id, **table}]
         if hits:
             citations = _merge_citations(citations, hits)
         results.append(ToolMessage(content=str(content), tool_call_id=call_id, name=name))   # 给模型看的仍是纯文本
     out = {"messages": results, "steps": steps}
     if citations:
         out["citations"] = citations
+    if tables:
+        out["table_results"] = tables
     return out
 
 

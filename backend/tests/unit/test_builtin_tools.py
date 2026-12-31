@@ -19,8 +19,10 @@ async def _true(kb_id, tenant_id):
 def _register():
     tr.reset_for_test()
     set_tenant("tenant-a")
-    assert b.register_builtin_tools() == NAMES
-    assert b.register_builtin_tools() == NAMES          # idempotent: second call adds nothing
+    expected = NAMES + (["table_query"] if b.get_settings().text2sql.enabled else [])   # 登记表随 profile：开关开着多一件
+    assert b.register_builtin_tools() == expected
+    assert b.register_builtin_tools() == expected          # idempotent: second call adds nothing
+    return expected
 
 
 def _fake_retriever(monkeypatch, result=None, exc=None, none=False):
@@ -38,9 +40,9 @@ def _fake_retriever(monkeypatch, result=None, exc=None, none=False):
 
 
 def test_builtin_tools_are_registered_once_and_read_only():
-    _register()
+    expected = _register()
     assert all(tr.is_write(n) is False for n in NAMES)
-    assert [t.name for t in tr.tools_for("anyone", {})] == NAMES    # no acl gate -> every role sees them
+    assert [t.name for t in tr.tools_for("anyone", {})] == expected    # no acl gate -> every role sees them
 
 
 async def test_ask_user_raises_signal():

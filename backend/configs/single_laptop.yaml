@@ -39,3 +39,5 @@ degrade:
   enable_tables: true
   enable_query_rewrite: true
   enable_gpu: true
+text2sql:
+  enabled: true
