@@ -41,3 +41,7 @@ backend/eval/corpus/
 backend/eval/tmp/
 backend/eval/golden_set.jsonl
 backend/eval/golden_spec_candidates.yaml
+# 前端依赖
+node_modules/
+# 对象存储本地根（上传原件，绝不入库）
+/storage/
