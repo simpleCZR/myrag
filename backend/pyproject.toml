@@ -30,6 +30,11 @@ dependencies = [
     "langchain-core>=0.3",
     # 只允许在 core/models/providers/ 内 import（红线 23）
     "langchain-openai>=0.2",
+    # 运行时硬依赖（干净安装缺失即不可用）：向量库、鉴权、口令哈希；alembic 供迁移 one-shot 容器使用
+    "chromadb>=1.0",
+    "PyJWT>=2.8",
+    "bcrypt>=4.0",
+    "alembic>=1.13",
 ]
 
 [project.optional-dependencies]
