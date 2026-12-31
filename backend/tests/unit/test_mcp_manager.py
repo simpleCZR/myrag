@@ -1,5 +1,6 @@
 """McpManager：启动降级、登记/注销、熔断口径、只读重试、_meta 租户（假传输，不碰网络）。"""
 import asyncio
+import time
 
 import pytest
 
@@ -178,3 +179,86 @@ async def test_forward_tenant_meta():
     await m3.start()
     assert "ok:search" in await m3.call_tool("web", "search", {"q": "x"}) and "_meta" not in tp3.last_params()
     await m3.close()
+
+
+# ---------- MB-4：后台维护（空闲回收 / 按需重连 / 周期重连） ----------
+
+async def test_idle_session_is_reclaimed_then_lazily_reconnected():
+    made = []
+
+    def factory(cfg):
+        tp = FakeTransport([tool("search", read_only=True)])
+        made.append(tp)
+        return tp
+
+    m = McpManager(McpConfig(servers=[server()]), factory)
+    await m.start()
+    s = m._servers["web"]
+    s.session.last_used -= 10 ** 6                 # 假装已空闲很久（不依赖 idle_timeout 的配置下限）
+    await m._maintain_one(s)
+    assert s.status == "idle" and s.session is None and made[0].closed
+    assert tool_registry.names() == ["mcp__web__search"] and not m.is_available("mcp__web__search")  # 工具保留登记
+    assert "ok:search" in await m.call_tool("web", "search", {"q": "x"})   # 按需重连
+    assert s.status == "ready" and len(made) == 2 and m.is_available("mcp__web__search")
+    await m.close()
+
+
+async def test_maintain_reconnects_unavailable_and_resets_breaker():
+    calls = []
+
+    def factory(cfg):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("spawn failed")
+        return FakeTransport([tool("search", read_only=True)])
+
+    m = McpManager(McpConfig(servers=[server()]), factory)
+    await m.start()
+    s = m._servers["web"]
+    assert s.status == "unavailable" and tool_registry.names() == []
+    s.breaker.record_failure()                     # 旧计数不该带进新会话
+    assert s.breaker.snapshot()["samples"] == 1
+    await m._maintain_one(s)
+    assert s.status == "ready" and m.available_names() == ["mcp__web__search"] and s.breaker.snapshot()["samples"] == 0
+    await m.close()
+
+
+async def test_open_breaker_rebuilds_session():
+    made = []
+
+    def factory(cfg):
+        tp = FakeTransport([tool("write_note")], fail_times=0 if made else 99)   # 第一个坏，重建后的好
+        made.append(tp)
+        return tp
+
+    m = McpManager(McpConfig(servers=[server()], breaker_consecutive=2, retry_readonly=0), factory)
+    await m.start()
+    s = m._servers["web"]
+    for _ in range(2):
+        await m.call_tool("web", "write_note", {})
+    assert s.breaker.state is BreakerState.OPEN
+    await m._maintain_one(s)                       # 开路 → 关旧会话、标 unavailable
+    assert s.status == "unavailable" and made[0].closed and s.session is None
+    await m._maintain_one(s)                       # unavailable → 重连成功 → 熔断清零
+    assert s.status == "ready" and len(made) == 2 and s.breaker.state is BreakerState.CLOSED
+    assert "ok:write_note" in await m.call_tool("web", "write_note", {})
+    await m.close()
+
+
+async def test_maintain_task_runs_and_close_cancels_it():
+    m = make([server()], {"web": FakeTransport([tool("search", read_only=True)])})
+    ticks = []
+
+    async def fake_one(s):
+        ticks.append(1)
+        raise RuntimeError("boom")                  # 单台异常不能弄死循环
+
+    m._maintain_one = fake_one
+    m._tick = 0.01                                  # 测试缩短周期（生产值来自 settings）
+    await m.start()
+    task = m._maintain_task
+    assert task is not None
+    await asyncio.sleep(0.05)
+    assert ticks and not task.done()                # 出错后仍在跑
+    await m.close()
+    assert task.done() and m._maintain_task is None

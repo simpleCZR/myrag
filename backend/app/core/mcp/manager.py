@@ -8,6 +8,9 @@
 - 读写属性用 tool_registry.infer_side_effect(全名, annotations)：readOnlyHint 优先，拿不准按写。
 - 开路期间工具仍在注册表里；给模型选工具时用 is_available() 过滤（agent 层接入）。
 - 非线程安全：所有方法须在同一事件循环内调用。
+
+- 后台维护（MB-4）：start() 起一个任务，每 reconnect_seconds 一轮：空闲超过 idle_timeout_seconds 的会话关掉并标 idle（下次调用时按需重连）；
+  unavailable 的服务重连；熔断开路中的会话重建（重建成功 → 熔断计数清零）。close() 先停它。
 """
 from __future__ import annotations
 
@@ -38,8 +41,9 @@ CLOSE_TIMEOUT = 5.0
 class _Server:
     config: McpServerConfig
     breaker: CircuitBreaker
-    status: str  # disabled | pending | ready | unavailable | closed
+    status: str  # disabled | pending | ready | unavailable | idle | closed
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    connect_lock: asyncio.Lock = field(default_factory=asyncio.Lock)  # 串行化同一服务的连接尝试（周期重连 vs 按需重连）
     session: McpSession | None = None
     registered: list[str] = field(default_factory=list)
     read_only: dict[str, bool] = field(default_factory=dict)  # 服务器原始工具名 → 是否只读
@@ -53,6 +57,9 @@ class McpManager:
         self._mcp = mcp
         self._factory = transport_factory
         self._tenant = tenant_provider
+        self._clock = clock or time.monotonic
+        self._tick = mcp.reconnect_seconds            # 维护循环周期；测试可缩短
+        self._maintain_task: asyncio.Task | None = None
         self._servers: dict[str, _Server] = {}
         self._by_tool: dict[str, str] = {}  # 工具全名 → server 名
         self._started = False
@@ -73,11 +80,13 @@ class McpManager:
         pending = [s for s in self._servers.values() if s.config.enabled]
         if pending:
             await asyncio.gather(*(self._connect(s) for s in pending))
+            self._maintain_task = asyncio.create_task(self._maintain(), name="mcp-maintain")
 
     async def _connect(self, s: _Server) -> None:
         cfg = s.config
         try:
-            await asyncio.wait_for(self._connect_locked(s), cfg.connect_timeout_seconds)
+            async with s.connect_lock:              # 同一服务的连接尝试串行（周期重连 vs 按需重连）
+                await asyncio.wait_for(self._connect_locked(s), cfg.connect_timeout_seconds)
         except Exception as e:  # noqa: BLE001 —— 启动期降级：任何异常都不拒绝启动
             s.error = f"{type(e).__name__}: {e}"[:200]
             s.status = "unavailable"
@@ -93,6 +102,7 @@ class McpManager:
             await session.start()
             tools = await session.list_tools()
         registered: list[str] = []
+        self._unregister(s)                         # 重连：先注销旧名（register 遇重复名抛 ValueError）；首连时为空操作
         try:
             for t in tools:
                 full = tool_name(cfg.name, t["name"])
@@ -110,7 +120,18 @@ class McpManager:
                 self._by_tool.pop(n, None)
             raise
         s.registered, s.status = registered, "ready"
+        s.breaker.reset()                           # 重建成功：给新会话干净的熔断计数（首连时为空操作）
         logger.info("mcp[%s] ready: %d tools", cfg.name, len(registered))
+
+
+    def _unregister(self, s: _Server) -> None:
+        """只注销自己登记过的名字（重连/关闭前）。注册表里已没有就跳过。"""
+        for n in s.registered:
+            if n in tool_registry.names():
+                tool_registry.unregister(n)
+            self._by_tool.pop(n, None)
+        s.registered = []
+
 
     def _make_invoker(self, s: _Server, tool: str) -> Callable[..., Any]:
         async def invoke(**kwargs: Any) -> str:  # StructuredTool 按 args_schema 校验后以关键字调用
@@ -121,6 +142,8 @@ class McpManager:
                         tenant_id: str | None = None) -> str:
         """失败一律当文本返回给模型；只有传输层故障计熔断。"""
         s = self._servers.get(server)
+        if s is not None and s.session is None and s.status == "idle":
+            await self._connect(s)                  # 空闲回收后按需重连（带 connect_timeout）
         if s is None or s.session is None:
             return f"外部工具 {tool_name(server, tool)} 不可用：{(s.error if s else '') or '未连接'}"
         try:
@@ -162,6 +185,43 @@ class McpManager:
         return [{"name": s.config.name, "status": s.status, "tools": len(s.registered),
                   "breaker": s.breaker.snapshot(), "error": s.error} for s in self._servers.values()]
 
+
+    async def _maintain(self) -> None:
+        """后台维护：每 reconnect_seconds 一轮。① 空闲超过 idle_timeout_seconds 的会话关掉并标 idle（下次调用时按需重连）；
+        ② unavailable 的服务重连；③ 熔断开路中的会话关掉重建（重建成功 → 熔断计数清零）。
+        单台出错只记日志，循环不死；close() 负责取消。"""
+        if self._tick <= 0:
+            return
+        while True:
+            await asyncio.sleep(self._tick)
+            for s in list(self._servers.values()):
+                if not s.config.enabled:
+                    continue
+                try:
+                    await self._maintain_one(s)
+                except Exception as e:  # noqa: BLE001 —— 维护循环不因单台异常退出
+                    logger.warning("mcp[%s] maintain error: %s", s.config.name, e)
+
+    async def _maintain_one(self, s: _Server) -> None:
+        if s.lock.locked():                           # 正在握手/调用：下一轮再看
+            return
+        session = s.session
+        if session is not None:
+            idle_for = time.monotonic() - session.last_used
+            idle = s.config.idle_timeout_seconds      # 逐服务器配置（McpServerConfig.idle_timeout_seconds；0 = 不回收）
+            if idle > 0 and idle_for >= idle:
+                logger.info("mcp[%s] idle for %.0fs: closing", s.config.name, idle_for)
+                await self._close_session(s)
+                s.status = "idle"                    # 工具保留登记；is_available=False，直到下次调用按需重连
+            elif s.breaker.state is BreakerState.OPEN:
+                logger.warning("mcp[%s] breaker open: rebuilding session", s.config.name)
+                await self._close_session(s)
+                s.status = "unavailable"             # 下一轮重连
+        elif s.status == "unavailable":
+            logger.info("mcp[%s] reconnecting", s.config.name)
+            await self._connect(s)                    # 成功 → ready + breaker.reset()；失败仍 unavailable
+
+
     async def _close_session(self, s: _Server) -> None:
         session, s.session = s.session, None
         if session is None:
@@ -174,6 +234,13 @@ class McpManager:
 
     async def close(self) -> None:
         """幂等。逆序关闭；只注销自己登记过的名字。"""
+        task, self._maintain_task = self._maintain_task, None
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
         for s in reversed(list(self._servers.values())):
             await self._close_session(s)
             for n in s.registered:

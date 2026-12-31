@@ -63,8 +63,12 @@ async def test_loop_runs_repeatedly_and_stops_when_cancelled(monkeypatch):
 
     monkeypatch.setattr(loop, "requeue_stuck", fake)
     monkeypatch.setattr(loop, "purge_traces", lambda: asyncio.sleep(0))  # 节奏测试不连真库：purge_traces 也替身掉
-    t = asyncio.create_task(loop.reconcile_loop(LocalQueue(), interval=0.05, older_than=timedelta(0)))
-    await asyncio.sleep(0.17)
+    monkeypatch.setattr(loop, "purge_expired", lambda: asyncio.sleep(0))  # 同上，节奏测试不碰回收站清理
+    t = asyncio.create_task(loop.reconcile_loop(LocalQueue(), interval=0.01, older_than=timedelta(0)))
+    for _ in range(300):                         # 最多等 3s；按条件而不是固定墙钟：Windows 定时器粒度 + 负载会拖长 sleep
+        if len(calls) >= 2:
+            break
+        await asyncio.sleep(0.01)
     t.cancel()
     with pytest.raises(asyncio.CancelledError):
         await t

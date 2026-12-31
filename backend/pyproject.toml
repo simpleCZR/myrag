@@ -21,6 +21,7 @@ dependencies = [
     "jieba>=0.42",
     "tenacity>=8.3",
     "structlog>=24.1",
+    "httpx>=0.27",  # MCP streamable-http 传输（MB-4）；此前仅 dev 依赖、靠 openai 传递安装
     # --- Agent 图编排：只用 langgraph + langchain-core + provider 包（§2.2）---
     "langgraph>=1.0",
     "langgraph-checkpoint-postgres>=2.0",   # AsyncPostgresSaver: cross-request HITL state (3d-4b)
