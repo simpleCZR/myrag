@@ -1,4 +1,5 @@
 """fts_df_stats 的列 / 主键 / 非空约束在 ORM 元数据里（与迁移 c9f1d3e6a8b2 对账），不依赖数据库。"""
+import app.core.db.models  # noqa: F401
 from app.core.db.base import Base
 
 

@@ -4,13 +4,13 @@
 profile: single_laptop
 
 database:
-  url: "postgresql+asyncpg://rag_app:rag_app_dev_only@localhost:5432/ragdb"
-  migration_url: "postgresql+asyncpg://rag:rag@localhost:5432/ragdb"
+  url: "postgresql+asyncpg://rag_app:rag_app_dev_only@127.0.0.1:5432/ragdb"
+  migration_url: "postgresql+asyncpg://rag:rag@127.0.0.1:5432/ragdb"
   pool_size: 5
   max_overflow: 5
 
 redis:
-  url: "redis://localhost:6379/0"
+  url: "redis://127.0.0.1:6379/0"
 
 storage:
   backend: local

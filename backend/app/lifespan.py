@@ -101,6 +101,9 @@ def _tenant_id_provider():
 
 @asynccontextmanager
 async def lifespan(app):
+    if app is None:  # direct-enter from tests/scripts without a FastAPI: keep app.state usable
+        import types
+        app = types.SimpleNamespace(state=types.SimpleNamespace())
     configure_logging(level=get_settings().logging.level, fmt=get_settings().logging.fmt)
     init_engine()
     queue = get_queue()
