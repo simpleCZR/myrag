@@ -166,6 +166,10 @@ async def lifespan(app):
             approval_task.cancel()         # 正在恢复的轮次按 run_turn 的 finally 记 cancelled
         if checkpoint_task is not None:
             checkpoint_task.cancel()       # 只删三张系统表且在事务里，中断不留半截
+        # 等被取消的常驻任务真正停下（finally 里的锁释放、流收尾），再去关队列/引擎
+        _stopped = [t for t in (ptask, reconcile_task, approval_task, checkpoint_task) if t is not None]
+        if _stopped:
+            await asyncio.gather(*_stopped, return_exceptions=True)
 
         await queue.close()              # 不再接新任务；已入队的仍要处理完
         if worker_task is not None:
