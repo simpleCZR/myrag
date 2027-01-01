@@ -1,7 +1,7 @@
 # 本地开发依赖：PostgreSQL 16 + Redis 7。仅供本机开发与 tests/db/integration，不是部署用 compose（那是 docker-compose.single.yml）。
 # 用法（仓库根目录）：docker compose -f deploy/docker-compose.dev.yml up -d
 #                     docker compose -f deploy/docker-compose.dev.yml down          （加 -v 连数据卷一起删）
-# 凭据与 backend/configs/single_laptop.yaml 对齐：rag = 迁移/测试角色（库属主，POSTGRES_USER）；rag_app = 应用运行角色（init-dev/10_app_role.sql 创建）。
+# 口令来自 deploy\.env（POSTGRES_MIGRATION_PASSWORD / POSTGRES_APP_PASSWORD）；角色对应：rag = 迁移/测试角色（库属主，POSTGRES_USER）；rag_app = 应用运行角色（init-dev/10_app_role.sql 创建）。
 # 端口只绑 127.0.0.1；数据在命名卷 myrag_pgdata（Docker Desktop 的 WSL2 ext4 虚拟盘内，不走 /mnt/c）。
 name: myrag-dev
 

@@ -1,8 +1,8 @@
 # 单机部署：仅 api 一个服务。PostgreSQL/Redis 由 docker-compose.dev.yml 提供（项目 myrag-dev），不在此文件里重复定义。
 # 口令：JWT_SECRET / ZHIPU_API_KEY 来自 deploy\.env（gitignore，不进仓库）；缺失时 compose 直接报错，不带空值启动。
-# 用法（deploy 目录）：docker compose -f docker-compose.single.yml up -d
-#                     docker compose -f docker-compose.single.yml logs -f api
-#                     docker compose -f docker-compose.single.yml down          （external 数据卷不随 -v 删除）
+# 用法（仓库根目录）：docker compose -f deploy/docker-compose.single.yml --env-file deploy/.env up -d
+#                     docker compose -f deploy/docker-compose.single.yml --env-file deploy/.env logs -f api
+#                     docker compose -f deploy/docker-compose.single.yml --env-file deploy/.env down          （external 数据卷不随 -v 删除）
 name: myrag-single
 
 x-app-env: &app-env

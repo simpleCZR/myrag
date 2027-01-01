@@ -17,3 +17,5 @@
 - 历史提交中曾含开发口令，已全部轮换失效；不改写 git 历史。
 - 启动顺序：先 `docker compose -f deploy/docker-compose.dev.yml up -d`（pg/redis），再 `docker compose -f deploy/docker-compose.single.yml up -d`（api）。新机器先 `docker volume create myrag-single_data`。
 - 端口只发布到 `127.0.0.1`，勿改 `0.0.0.0`。
+- 本地跑 pytest / 直连数据库：`. scripts\test-env.ps1` 把 deploy\.env 里的两条 DSN 注入当前 PowerShell 会话（不写注册表、不打印口令）。
+- 配置里的数据库 DSN 不得是占位值（`rag:rag`、`pg-host` 等），进程启动时直接拒绝；凭据只经 `CONFIG_ENV_DATABASE__*` 注入，不进 yaml。
