@@ -1,0 +1,67 @@
+# =============================================================
+# models.yaml —— 模型底座唯一事实源（§2.5）
+# 换底座 = 只改本文件 + 重启，业务代码零 diff（红线 23）
+# capability 未配置 = 该能力缺失 → 降级矩阵接管（factory 返回 None）
+# reranker 未配置 = 检索自动用 RRF 序（无开关，固定规则）
+# =============================================================
+
+# --- 当前底座：LLM 走 API，embedding/reranker 走本地 GPU，视觉向量是 fake ---
+llm:
+  # 两个角色（§2.5 模型分级）：light 做 Agent 决策/改写/分级/摘要，strong 做最终作答。
+  # strong 未配置时与 light 共用，所以这里只写一份；要分级时解开下面的 strong 段。
+  light:
+    provider: bigmodel            # dashscope / deepseek / openai / bigmodel / ollama
+    model: glm-4-flash
+    api_key_env: ZHIPU_API_KEY     # 从环境变量读，文件里不放明文 key
+    # fallback_chain: # 顺序兜底（§3.4.5，5-7）
+    #   - { provider: deepseek, model: deepseek-chat, api_key_env: DEEPSEEK_API_KEY }
+    #   - { provider: openai, model: gpt-4o-mini, api_key_env: OPENAI_API_KEY }
+  # strong:
+  #   provider: bigmodel
+  #   model: glm-4-flash
+  #   api_key_env: ZHIPU_API_KEY
+
+visual_embedding:
+  provider: fake
+  kind: visual_embedding
+  model_ver: fake-vis-v1
+
+parser:
+  provider: builtin # 内置纯文本 Loader（.txt/.md/.markdown/.text）
+  kind: loader
+
+# vlm:
+#   provider: dashscope          # dashscope(qwen-vl-max) / openai(gpt-4o) / local(qwen2.5-vl-7b)
+#   model: qwen-vl-max
+#   api_key_env: DASHSCOPE_API_KEY
+
+text_embedding:
+  provider: local                # local(bge-m3) / fake
+  kind: text_embedding
+  model: /models/bge-m3
+  model_ver: bge-m3-v1            # collection 名内嵌 model_ver，换模型必改（红线 10）
+  device: gpu                    # gpu 不可达自动落 cpu
+  normalize: true
+  batch_size: 32
+
+# visual_embedding:
+#   provider: local              # local(clip) / local(siglip)
+#   model: siglip
+#   model_ver: siglip-v1
+#   device: gpu
+
+reranker:                         # 未配即 RRF 序
+  provider: local
+  kind: reranker
+  model: /models/bge-reranker-v2-m3
+  device: gpu
+  batch_size: 32
+  max_length: 512
+
+# ocr:
+#   provider: paddleocr
+#   device: gpu
+#   lazy_load: true
+
+# parser:
+#   provider: docling             # docling / mineru

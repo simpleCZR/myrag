@@ -1,0 +1,52 @@
+# 单机部署：仅 api 一个服务。PostgreSQL/Redis 由 docker-compose.dev.yml 提供（项目 myrag-dev），不在此文件里重复定义。
+# 口令：JWT_SECRET / ZHIPU_API_KEY 来自 deploy\.env（gitignore，不进仓库）；缺失时 compose 直接报错，不带空值启动。
+# 用法（deploy 目录）：docker compose -f docker-compose.single.yml up -d
+#                     docker compose -f docker-compose.single.yml logs -f api
+#                     docker compose -f docker-compose.single.yml down          （加 -v 连数据卷一起删）
+name: myrag-single
+
+x-app-env: &app-env
+  CONFIG_ENV_DATABASE__MIGRATION_URL: postgresql+asyncpg://rag:rag@postgres:5432/ragdb
+  CONFIG_ENV_DATABASE__URL: postgresql+asyncpg://rag_app:rag_app_dev_only@postgres:5432/ragdb
+  CONFIG_ENV_REDIS__URL: redis://redis:6379/0
+  JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in deploy/.env}
+  MODELS_YAML: /app/configs/models.container.yaml
+  ZHIPU_API_KEY: ${ZHIPU_API_KEY:?set ZHIPU_API_KEY in deploy/.env}
+
+x-app-volumes: &app-volumes
+  - myrag-single_data:/data
+  - E:/AI/models:/models:ro
+  - ./models.container.yaml:/app/configs/models.container.yaml:ro
+
+services:
+  api:
+    image: myrag-backend:0.1
+    container_name: myrag-api
+    environment: *app-env
+    volumes: *app-volumes
+    ports:
+      - "127.0.0.1:8000:8000"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).status == 200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 180s
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    networks:
+      - default
+
+networks:
+  default:
+    external: true
+    name: myrag-dev_default
+
+volumes:
+  myrag-single_data:

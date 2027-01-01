@@ -8,6 +8,7 @@ name: myrag-dev
 services:
   postgres:
     image: postgres:16
+    restart: unless-stopped
     container_name: myrag-postgres
     environment:
       POSTGRES_USER: rag
@@ -28,6 +29,7 @@ services:
 
   redis:
     image: redis:7-alpine
+    restart: unless-stopped
     container_name: myrag-redis
     command: ["redis-server", "--save", "", "--appendonly", "no"]
     ports:

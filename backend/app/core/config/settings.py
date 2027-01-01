@@ -40,7 +40,7 @@ class DatabaseConfig(BaseModel):
 
 class Text2SqlConfig(BaseModel):
     """table_query（1-8，红线 2）：未配即降级。三道护栏在 rag/tables/sql_guard.py：只读单条 SELECT、
-    表列白名单取自 schema_registry、强制 LIMIT + SET statement_timeout；statement_timeout_ms 应小于 agent.node_timeout_seconds。"""
+    表列白名单取自 schema_registry、强制 LIMIT + SET statement_timeout；statement_timeout_ms 应小于 agent.tool_timeout_seconds。"""
 
     enabled: bool = False
     statement_timeout_ms: int = Field(5000, ge=100)
@@ -121,7 +121,8 @@ class AgentHITLConfig(BaseModel):
 class AgentConfig(BaseModel):
     """Agent 运行参数（§3.5.3，红线 26）。四道循环边界至少一道生效，触顶强制收尾。"""
     max_steps: int = Field(5, ge=1) # 一次工具往返计 1 步
-    node_timeout_seconds: int = 30 # 单节点超时
+    node_timeout_seconds: int = 30 # 并发名额排队超时（factory.py sem.acquire）；不包节点、不截断工具
+    tool_timeout_seconds: int = Field(90, ge=1, le=300) # 只读工具单次超时；reranker 冷启动实测 23-32 s
     turn_timeout_seconds: int = 120 # 一轮的墙钟上限
     llm_max_concurrency: int = Field(4, ge=1) # LLM 并发闸（§2.5.2）
     max_turn_tokens: int = Field(20000, ge=1000)    # 一轮 token 预算（红线 26 第四道）：进+出累计触顶即强制收尾，不调 finalize
@@ -157,7 +158,7 @@ class McpServerConfig(BaseModel):
     denied_tools: tuple[str, ...] = ()
     forward_tenant: bool = False             # tools/call 的 _meta 带 tenant_id（服务器侧审计用，不作鉴权依据）
     connect_timeout_seconds: float = Field(10, gt=0, le=60)
-    timeout_seconds: float = Field(20, gt=0, le=120)    # 单次调用上限；实际还受 agent.node_timeout_seconds 约束
+    timeout_seconds: float = Field(20, gt=0, le=120)    # 单次调用上限；MCP 工具还受 agent.tool_timeout_seconds（默认 90）截断
     idle_timeout_seconds: int = Field(300, ge=0)        # 空闲多久关连接；0 = 不回收
 
     @model_validator(mode="after")
