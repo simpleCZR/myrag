@@ -1,4 +1,4 @@
-# 本地开发依赖：PostgreSQL 16 + Redis 7。仅供本机开发与 tests/db/integration，不是部署用 compose（那是 docker-compose.yml / .single.yml）。
+# 本地开发依赖：PostgreSQL 16 + Redis 7。仅供本机开发与 tests/db/integration，不是部署用 compose（那是 docker-compose.single.yml）。
 # 用法（仓库根目录）：docker compose -f deploy/docker-compose.dev.yml up -d
 #                     docker compose -f deploy/docker-compose.dev.yml down          （加 -v 连数据卷一起删）
 # 凭据与 backend/configs/single_laptop.yaml 对齐：rag = 迁移/测试角色（库属主，POSTGRES_USER）；rag_app = 应用运行角色（init-dev/10_app_role.sql 创建）。
@@ -12,7 +12,8 @@ services:
     container_name: myrag-postgres
     environment:
       POSTGRES_USER: rag
-      POSTGRES_PASSWORD: "rag"
+      POSTGRES_PASSWORD: ${POSTGRES_MIGRATION_PASSWORD:?set in deploy/.env}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?set in deploy/.env}
       POSTGRES_DB: ragdb
       POSTGRES_INITDB_ARGS: "--encoding=UTF8"
     ports:

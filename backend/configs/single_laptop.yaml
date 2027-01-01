@@ -4,8 +4,7 @@
 profile: single_laptop
 
 database:
-  url: "postgresql+asyncpg://rag_app:rag_app_dev_only@127.0.0.1:5432/ragdb"
-  migration_url: "postgresql+asyncpg://rag:rag@127.0.0.1:5432/ragdb"
+  # DSN 不落 yaml：由 CONFIG_ENV_DATABASE__URL / __MIGRATION_URL 提供（compose 注入 deploy/.env；本地直跑在 shell 设置）
   pool_size: 5
   max_overflow: 5
 

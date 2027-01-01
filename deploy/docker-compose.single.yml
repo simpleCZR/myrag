@@ -2,7 +2,7 @@
 # 口令：JWT_SECRET / ZHIPU_API_KEY 来自 deploy\.env（gitignore，不进仓库）；缺失时 compose 直接报错，不带空值启动。
 # 用法（deploy 目录）：docker compose -f docker-compose.single.yml up -d
 #                     docker compose -f docker-compose.single.yml logs -f api
-#                     docker compose -f docker-compose.single.yml down          （加 -v 连数据卷一起删）
+#                     docker compose -f docker-compose.single.yml down          （external 数据卷不随 -v 删除）
 name: myrag-single
 
 x-app-env: &app-env

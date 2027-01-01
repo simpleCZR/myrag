@@ -9,3 +9,11 @@
    服务只绑定 127.0.0.1:8000，可用 curl http://127.0.0.1:8000/health 检查。
 
 本地向量/重排模型清单见 deploy/models.container.yaml（只读挂载进容器）。
+
+## 安全与启动顺序
+
+- `deploy/.env` 不入库；模板见 `deploy/.env.example`。
+- `rag` 仅用于迁移，应用运行使用受 RLS 约束的 `rag_app`；口令由 `deploy/.env` 提供，`deploy/init-dev/10_app_role.sql` 经 `\getenv` 读取，不落值。
+- 历史提交中曾含开发口令，已全部轮换失效；不改写 git 历史。
+- 启动顺序：先 `docker compose -f deploy/docker-compose.dev.yml up -d`（pg/redis），再 `docker compose -f deploy/docker-compose.single.yml up -d`（api）。新机器先 `docker volume create myrag-single_data`。
+- 端口只发布到 `127.0.0.1`，勿改 `0.0.0.0`。
