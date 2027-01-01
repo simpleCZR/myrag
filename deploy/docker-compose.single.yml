@@ -6,8 +6,8 @@
 name: myrag-single
 
 x-app-env: &app-env
-  CONFIG_ENV_DATABASE__MIGRATION_URL: postgresql+asyncpg://rag:rag@postgres:5432/ragdb
-  CONFIG_ENV_DATABASE__URL: postgresql+asyncpg://rag_app:rag_app_dev_only@postgres:5432/ragdb
+  CONFIG_ENV_DATABASE__MIGRATION_URL: postgresql+asyncpg://rag:${POSTGRES_MIGRATION_PASSWORD:?set POSTGRES_MIGRATION_PASSWORD in deploy/.env}@postgres:5432/ragdb
+  CONFIG_ENV_DATABASE__URL: postgresql+asyncpg://rag_app:${POSTGRES_APP_PASSWORD:?set POSTGRES_APP_PASSWORD in deploy/.env}@postgres:5432/ragdb
   CONFIG_ENV_REDIS__URL: redis://redis:6379/0
   JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in deploy/.env}
   MODELS_YAML: /app/configs/models.container.yaml
