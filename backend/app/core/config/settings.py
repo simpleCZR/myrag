@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 from functools import lru_cache
-from typing import Any, Literal
+from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -35,7 +35,7 @@ class DatabaseConfig(BaseModel):
     migration_url: str | None = None
     pool_size: int = 5                    # 单机档小池
     max_overflow: int = 5
-    business_dsns: dict[str, str] = Field(default_factory=dict)   # 别名 → 业务库 DSN（1-8）；D21a：yaml 明文，只放可信配置；空 = 无精确数据路由（红线 18）
+    business_dsns: dict[str, str] = Field(default_factory=dict)   # 别名 → 业务库 DSN（1-8）；凭据不进 yaml：经 CONFIG_ENV_DATABASE__BUSINESS_DSNS__<别名> 注入；空 = 无精确数据路由（红线 18）
 
 
 class Text2SqlConfig(BaseModel):
@@ -208,13 +208,22 @@ class Settings(BaseModel):
     mcp: McpConfig = McpConfig()
     text2sql: Text2SqlConfig = Text2SqlConfig()
     retrieval: RetrievalConfig = RetrievalConfig()
-    raw: dict[str, Any] = Field(default_factory=dict, exclude=True)
 
     @property
     def is_single_machine(self) -> bool:
         return self.profile == "single_laptop"
 
 
+P_DSN = (":rag:rag@", "_dev_only@", "@pg-host:")
+
+def _check_dsn(s: "Settings") -> None:
+    """主库/迁移库/业务库 DSN 不得为占位值（settings 默认值、dev.yaml 模板）；fail closed，启动即拒。"""
+    u = [("database.url", s.database.url)] + [(f"business_dsns[{k}]", v) for k, v in s.database.business_dsns.items()]
+    if s.database.migration_url:
+        u.append(("database.migration_url", s.database.migration_url))
+    for name, url in u:
+        if any(m in url for m in P_DSN):
+            raise RuntimeError(f"{name} is a placeholder DSN; inject it via CONFIG_ENV_*")
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
     data = load_profile()
@@ -222,4 +231,5 @@ def get_settings() -> Settings:
     s = Settings(**{k: v for k, v in data.items() if k != "models"})
     s.jwt_secret = os.environ.get("JWT_SECRET", s.jwt_secret)
     _check_jwt_secret(s.jwt_secret, s.profile)
+    _check_dsn(s)
     return s

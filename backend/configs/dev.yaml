@@ -4,7 +4,7 @@
 profile: dev
 
 database:
-  url: "postgresql+asyncpg://rag:rag@pg-host:5432/ragdb"
+  # url 不落 yaml：经 CONFIG_ENV_DATABASE__URL / CONFIG_ENV_DATABASE__MIGRATION_URL 注入（共享模板）
   pool_size: 20
   max_overflow: 20
 
