@@ -48,6 +48,7 @@ networks:
     external: true
     name: myrag-dev_default
 
+# 卷为 external：新机器首次启动前先执行 docker volume create myrag-single_data（该卷不随 compose down -v 删除）
 volumes:
   myrag-single_data:
     external: true
