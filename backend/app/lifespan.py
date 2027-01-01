@@ -99,6 +99,28 @@ def _tenant_id_provider():
     return getattr(current_tenant(), "id", None)
 
 
+_prewarm_task_ref: dict = {} # 预热任务引用
+
+
+async def _prewarm_reranker() -> None:
+    """启动后后台预热 reranker：冷启动实测 23-32 s，比工具默认超时还长；失败不阻断启动。"""
+    import inspect
+
+    try:
+        reranker = factory.get_reranker()
+        if reranker is None:
+            logger.info("reranker 未配置，跳过预热")
+            return
+        res = reranker.rerank("预热", ["预热"])
+        if inspect.isawaitable(res):
+            await res
+        logger.info("reranker 预热完成")
+    except asyncio.CancelledError:
+        raise
+    except Exception as e: # 预热失败只影响首个检索的速度
+        logger.warning("reranker 预热失败（首个检索会慢）: %s: %s", type(e).__name__, e)
+
+
 @asynccontextmanager
 async def lifespan(app):
     if app is None:  # direct-enter from tests/scripts without a FastAPI: keep app.state usable
@@ -131,9 +153,13 @@ async def lifespan(app):
         mcp_manager = McpManager(settings.mcp, _mcp_transport_factory, tenant_provider=_tenant_id_provider)
         app.state.mcp_manager = mcp_manager  # 管理接口/健康检查读 snapshot()
         await mcp_manager.start()
+        _prewarm_task_ref["task"] = asyncio.create_task(_prewarm_reranker())
         yield
 
     finally:
+        ptask = _prewarm_task_ref.get("task")
+        if ptask is not None and not ptask.done():
+            ptask.cancel()
         if reconcile_task is not None:
             reconcile_task.cancel()       # 先停对账，再去关队列：关了的队列不能再入队
         if approval_task is not None:

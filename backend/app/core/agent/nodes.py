@@ -128,7 +128,7 @@ async def agent_node(state: AgentState, config: RunnableConfig) -> dict:
         out.update(stop_reason=StopReason.final.value, route=getattr(route, "value", route))
         return out
     for call in calls:
-        steps.append({"call_id": call.get("id") or "", "name": call["name"],
+        steps.append({"started_at": _step_now(), "call_id": call.get("id") or "", "name": call["name"],
                       "args_masked": _mask_args(call.get("args") or {}), "status": ToolCallStatus.running.value})
     out["steps"] = steps
     return out
@@ -152,7 +152,7 @@ async def _run_tool(name: str, args: dict, config: RunnableConfig, tenant_id: st
 
 async def _run_tool_ctx(name: str, args: dict, config: RunnableConfig) -> tuple[str, str]:
     """跑一次工具，返回 (status, 给模型看的文本)。未注册/超时/异常都当文本交回模型，不抛；ask_user 的信号原样上抛。"""
-    timeout = get_settings().agent.node_timeout_seconds
+    timeout = get_settings().agent.tool_timeout_seconds
     try:
         content = await asyncio.wait_for(registry.get(name).ainvoke(args, config), timeout)
     except AskUserRequested:
@@ -167,18 +167,26 @@ async def _run_tool_ctx(name: str, args: dict, config: RunnableConfig) -> tuple[
     return ToolCallStatus.ok, content    # knowledge_search 回 SearchText（带 .hits），tool_node 要读；其余都是 str
 
 
+def _step_now() -> float:
+    """步骤时间戳（epoch 秒）：steps 会进 checkpoint，只放可 JSON 化的标量。"""
+    import time
+
+    return time.time()
+
+
 def _set_step(steps: list[dict], call_id: str, status: str, content: str | None = None) -> None:
     """按 call_id 更新那一步：ok 写 result（截断），failed / skipped 写 error（拒绝原因也在这里），running 两者都清。"""
     index = {s["call_id"]: i for i, s in enumerate(steps)}
     if call_id not in index:
         return
     steps[index[call_id]] = {**steps[index[call_id]], "status": getattr(status, "value", status),   # 存值：枚举成员进 checkpoint 会被 jsonplus 编成 constructor
+                             "finished_at": None if status == ToolCallStatus.running else _step_now(),
                              "result": content[:STEP_RESULT_CHARS] if status == ToolCallStatus.ok else None,
                              "error": content if status in (ToolCallStatus.failed, ToolCallStatus.skipped) else None}
 
 
 async def tool_node(state: AgentState, config: RunnableConfig) -> dict:
-    """执行最后一个 AI 消息里的工具调用：只读工具直接跑（单次超时 node_timeout_seconds）；写工具绝不在这里执行，
+    """执行最后一个 AI 消息里的工具调用：只读工具直接跑（单次超时 tool_timeout_seconds）；写工具绝不在这里执行，
     只放 pending_approval、stop_reason=interrupted，交给 approve_node（9-3）。
     ask_user 抛 AskUserRequested → 本轮结束：final + clarify。失败当文本交回模型改参数重试，不让轮次中断。"""
     steps = list(state.get("steps", ()))

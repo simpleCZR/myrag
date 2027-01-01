@@ -57,7 +57,7 @@ runtime:
   qps_target: 20
 
 # --- 降级开关（粒度收敛：3 能力域 + 1 硬件，§3.4.5 修订版） ---
-# rerank 无开关：models.yaml 未配 reranker 即自动用 RRF 序
+# rerank 开关：未配 reranker 则自动用 RRF 序；已配置时受 retrieval.enable_rerank（默认 true，请求级可覆盖）控制
 degrade:
   enable_vision: false           # 图一条线总开关：视觉向量+caption+多模态回答
   enable_tables: false           # 表一条线总开关：表格双写+schema_registry+Text2SQL

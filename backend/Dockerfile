@@ -21,9 +21,9 @@ RUN sed -i 's#deb.debian.org#mirrors.tuna.tsinghua.edu.cn#g' /etc/apt/sources.li
 # 先装 torch cu128（与本机 2.11.0+cu128 对齐），再装应用与本地模型底座：
 # sentence-transformers 见 torch 已满足不会拉 CPU 版。paddleocr/docling 未启用，不装。
 COPY pyproject.toml ./
+RUN pip install --upgrade pip && pip install "https://mirrors.aliyun.com/pytorch-wheels/cu128/torch-2.11.0%2Bcu128-cp311-cp311-manylinux_2_28_x86_64.whl" --timeout 120 --retries 10 --resume-retries 20
 COPY app ./app
-RUN pip install torch --index-url https://download.pytorch.org/whl/cu128 \
- && pip install . "sentence-transformers>=3.0"
+RUN pip install . "sentence-transformers>=3.0"
 
 COPY configs ./configs
 COPY alembic.ini ./

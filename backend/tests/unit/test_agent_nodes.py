@@ -57,7 +57,7 @@ class EmptyArgs(BaseModel):
 def env(monkeypatch):
     """空注册表；settings 换假对象；模型按角色从字典取，缺就是未配置。"""
     registry.reset_for_test()
-    settings = Settings(agent=AgentConfig(decision_model="light", answer_model="strong", node_timeout_seconds=1))
+    settings = Settings(agent=AgentConfig(decision_model="light", answer_model="strong", node_timeout_seconds=1, tool_timeout_seconds=1))
     monkeypatch.setattr(nodes, "get_settings", lambda: settings)
     models: dict = {}
     monkeypatch.setattr(factory, "get_chat_model", lambda role=None: models.get(role))

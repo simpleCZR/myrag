@@ -29,7 +29,7 @@ MAX_QUERY = 4000
 class ChatRequest(BaseModel):
     query: str = Field(min_length=1, max_length=MAX_QUERY)
     session_id: uuid.UUID | None = None       # 不传：新会话
-    kb_id: uuid.UUID | None = None            # 不传：不检索，纯聊天
+    kb_id: uuid.UUID | None = None            # 不传：不限定库，模型先 list_knowledge_bases 再选库
     stream: bool = True                       # false：把事件合起来走一次普通响应
 
 

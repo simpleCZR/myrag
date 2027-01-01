@@ -41,6 +41,14 @@ def answer_of(messages) -> str:
     return ""
 
 
+def _ts(v: object, fallback: datetime) -> datetime:
+    """steps 里的 epoch 秒转带时区 datetime；缺失或非法回退 fallback（旧 checkpoint / 测试）。"""
+    try:
+        return datetime.fromtimestamp(float(v), tz=timezone.utc)
+    except (TypeError, ValueError, OSError):
+        return fallback
+
+
 def rows_from_steps(steps, turn_id: str, tenant_id: str) -> list[ToolCall]:
     """state.steps → tool_calls 行，seq 从 1 起。args 用脱敏后的；没结束的（running）不写 finished_at、不写 error。"""
     now = datetime.now(timezone.utc)
@@ -53,7 +61,7 @@ def rows_from_steps(steps, turn_id: str, tenant_id: str) -> list[ToolCall]:
             result={"text": step["result"]} if step.get("result") else None,
             status=status,
             error_msg=step.get("error") or "" if status in (ToolCallStatus.failed, ToolCallStatus.skipped) else "",
-            finished_at=now if status != ToolCallStatus.running else None))
+            started_at=_ts(step.get("started_at"), now), finished_at=_ts(step.get("finished_at"), now) if status != ToolCallStatus.running else None))
     return rows
 
 

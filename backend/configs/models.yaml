@@ -2,7 +2,7 @@
 # models.yaml —— 模型底座唯一事实源（§2.5）
 # 换底座 = 只改本文件 + 重启，业务代码零 diff（红线 23）
 # capability 未配置 = 该能力缺失 → 降级矩阵接管（factory 返回 None）
-# reranker 未配置 = 检索自动用 RRF 序（无开关，固定规则）
+# reranker 未配置 = 检索自动用 RRF 序（未配置则用 RRF 序；已配置时受 retrieval.enable_rerank 控制）
 # =============================================================
 
 # --- 当前底座：LLM 走 API，embedding/reranker 走本地 GPU，视觉向量是 fake ---

@@ -145,12 +145,12 @@ async def ask_user(question: str) -> str:
 def register_builtin_tools() -> list[str]:
     """应用启动时调一次（幂等）：已登记的跳过。"""
     specs = (
-        ("knowledge_search", "在指定知识库里做混合检索，返回带出处的片段", KnowledgeSearchArgs, knowledge_search),
+        ("knowledge_search", "在指定知识库里做混合检索，返回带出处的片段。kb_id 必须取自 list_knowledge_bases 的返回，不要自行构造", KnowledgeSearchArgs, knowledge_search),
         ("list_knowledge_bases", "列出当前租户可用的知识库 id 和名称", ListKnowledgeBasesArgs, list_knowledge_bases),
         ("ask_user", "信息不够、必须由用户决定时，向用户提一个问题并等待回答", AskUserArgs, ask_user),
     )
     if get_settings().text2sql.enabled:      # 关着就不给模型看这个工具，省一次调用
-        specs += (("table_query", "按自然语言查询已登记的业务表，返回精确数据（只读 SELECT，结果列带注释）",
+        specs += (("table_query", "按自然语言查询已登记的业务表，返回精确数据（只读 SELECT，结果列带注释）。只查已登记的业务表，表名不要凭空构造",
                    TableQueryArgs, table_query),)
     for name, description, schema, fn in specs:
         if name in tool_registry.names():
