@@ -50,3 +50,4 @@ networks:
 
 volumes:
   myrag-single_data:
+    external: true
