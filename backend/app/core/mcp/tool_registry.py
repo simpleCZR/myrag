@@ -2,7 +2,7 @@
 
 读写判定（红线 27）：显式声明为准。未声明时看 MCP annotations（readOnlyHint），再看名称启发式，
 拿不准一律按写处理。权限矩阵 tools.acl：工具名 → 允许角色，无权限的工具不进入模型的工具列表；
-矩阵里没登记的工具对所有登录用户开放。红线 23：本模块不引用 models 下的 providers 包。"""
+矩阵里没登记的工具对所有登录用户开放（写工具除外：对 readonly 与空角色不可见）。红线 23：本模块不引用 models 下的 providers 包。"""
 from __future__ import annotations
 
 import re
@@ -76,7 +76,9 @@ class ToolRegistry:
         declared = self._meta[name].roles
         allowed = acl.get(name)
         gates = [r for r in (declared, allowed) if r is not None]
-        return all(role in g for g in gates)   # no gate = open; tool-level roles and acl are both gates, the stricter wins
+        if not gates:    # 无门兜底：写工具不给 readonly 和空角色，只读工具照旧对登录用户开放
+            return not (self._meta[name].side_effect and role in ("readonly", ""))
+        return all(role in g for g in gates)   # 有门：tool-level roles 与 acl 都要过（更严者赢）；无门见上面的兜底
 
     def tools_for(self, role: str, acl: Mapping[str, Sequence[str]] | None = None) -> list[BaseTool]:
         """给某个角色的模型工具列表。acl 不传则读 settings.tools.acl。"""

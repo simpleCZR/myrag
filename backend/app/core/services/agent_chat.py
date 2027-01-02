@@ -25,7 +25,7 @@ from app.core.agent.translator import Translator
 from app.core.config.constants import ErrorCode, SSEEvent
 from app.core.config.settings import get_settings
 from app.core.db import session_scope
-from app.core.db.models import AuditLog, StopReason, ToolCall, ToolCallStatus, Turn, TurnStatus
+from app.core.db.models import AuditLog, ChatSession, StopReason, ToolCall, ToolCallStatus, Turn, TurnStatus
 from app.core.services.chat import ChatError, TurnPlan
 
 logger = logging.getLogger(__name__)
@@ -221,8 +221,8 @@ async def run_turn(plan: TurnPlan, *, tenant_id: str, role: str, query: str,
 RESUME_APPROVE, RESUME_REJECT, RESUME_TIMEOUT = "approve", "reject", "timeout"   # approve_node 只认 approve；reject / timeout 都记 skipped，文本不同
 
 async def begin_approval(tenant_id: str, turn_id, *, user_id, approve: bool,
-                        comment: str | None = None) -> TurnPlan:
-    """批准/拒绝的前置（§3.5.5）：这一轮必须属于本租户且 status=waiting_user，否则 40401 / 40902。
+    comment: str | None = None, is_admin: bool = False) -> TurnPlan:
+    """批准/拒绝的前置（§3.5.5）：这一轮必须属于本租户且 status=waiting_user，否则 40401 / 40902；非 admin 还必须是该会话的所有者，否则同样 40401。
     人在这里做了决定：先记 audit_logs 再恢复图，之后流里出什么问题都不回滚这条。
     恢复流不重新开轮——历史、trace、steps 都在 checkpoint 里，TurnPlan 只用来拼 thread_id。"""
     async with session_scope(tenant_id) as session:
@@ -232,6 +232,11 @@ async def begin_approval(tenant_id: str, turn_id, *, user_id, approve: bool,
             raise ChatError(ErrorCode.NOT_FOUND, f"轮次不存在: {turn_id}")
         if row.status != TurnStatus.waiting_user:
             raise ChatError(ErrorCode.NOT_AWAITING_APPROVAL, "该轮不在等待审批")
+        if not is_admin:    # B-perm-1：只能批自己会话里的轮次；admin 可批全租户，与 start_turn 的规则一致
+            owner = (await session.execute(
+                select(ChatSession.user_id).where(ChatSession.id == row.session_id))).scalar_one_or_none()
+            if user_id is None or owner is None or owner != user_id:
+                raise ChatError(ErrorCode.NOT_FOUND, f"轮次不存在: {turn_id}")
         since = (await session.execute(          # 等待起点 = 挂起那一步 started_at（running 步）
             select(func.min(ToolCall.started_at)).where(
                 ToolCall.turn_id == turn_id, ToolCall.status == ToolCallStatus.running))).scalar()

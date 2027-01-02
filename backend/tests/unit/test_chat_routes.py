@@ -18,7 +18,9 @@ from app.core.config.constants import ErrorCode, SSEEvent
 from app.core.services import chat as chat_service
 
 TOKEN = issue_token(Principal(user_id="u1", tenant_id="t1", role="readonly"))
+MEMBER_TOKEN = issue_token(Principal(user_id="u1", tenant_id="t1", role="member"))    # B-perm-1：审批要 admin/member
 KB = uuid.uuid4()
+ADMIN_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 PLAN = chat_service.TurnPlan(turn_id=uuid.uuid4(), session_id=uuid.uuid4(), trace_id="trace-1",
                              history=(("上一问", "上一答"),))
 
@@ -217,7 +219,7 @@ async def _suspend(w, monkeypatch, saver):
     assert [name for name, _ in events] == ["step", TC, "step", "interrupt"]
     approved = []
 
-    async def _begin(tenant_id, turn_id, *, user_id, approve, comment=None):
+    async def _begin(tenant_id, turn_id, *, user_id, approve, comment=None, is_admin=False):
         approved.append((tenant_id, turn_id, approve, comment))
         return chat_service.TurnPlan(turn_id, PLAN.session_id, "", ())
 
@@ -229,7 +231,7 @@ async def _suspend(w, monkeypatch, saver):
 async def post_approve(turn_id, payload: dict):
     url = f"/api/v1/chat/{turn_id}/approve"
     async with AsyncClient(transport=ASGITransport(app=make_app()), base_url="http://test") as client:
-        return await client.post(url, json=payload, headers={"Authorization": f"Bearer {TOKEN}"})
+        return await client.post(url, json=payload, headers={"Authorization": f"Bearer {MEMBER_TOKEN}"})
 
 
 async def test_approve_resumes_from_checkpoint_and_runs_tool(agent_wired, monkeypatch):
@@ -287,27 +289,27 @@ async def test_begin_approval_checks_status_and_writes_audit(monkeypatch):
     monkeypatch.setattr(agent_chat, "session_scope", _scope)
     settings = Settings(agent=AgentConfig(hitl=AgentHITLConfig(timeout_seconds=300)))   # 不依赖环境里的配置
     monkeypatch.setattr(agent_chat, "get_settings", lambda: settings)
-    plan = await agent_chat.begin_approval("t1", PLAN.turn_id, user_id=None, approve=True, comment="可以")
+    plan = await agent_chat.begin_approval("t1", PLAN.turn_id, user_id=ADMIN_ID, is_admin=True, approve=True, comment="可以")
     assert plan == chat_service.TurnPlan(PLAN.turn_id, PLAN.session_id, "", ())
     assert str(executed[2]).startswith("UPDATE turns")      # 先翻 running 再恢复图（§3.6）
     assert added[0].action == "approve" and added[0].target == str(PLAN.turn_id)
     assert added[0].detail == {"approve": True, "comment": "可以", "session_id": str(PLAN.session_id)}
     row.status = TurnStatus.completed
     with pytest.raises(chat_service.ChatError) as e:
-        await agent_chat.begin_approval("t1", PLAN.turn_id, user_id=None, approve=True)
+        await agent_chat.begin_approval("t1", PLAN.turn_id, user_id=ADMIN_ID, is_admin=True, approve=True)
     assert e.value.code == ErrorCode.NOT_AWAITING_APPROVAL and len(added) == 1   # 不在等待：不记审计
     row = SimpleNamespace(session_id=PLAN.session_id, status=TurnStatus.waiting_user)
     since["v"] = datetime.now(timezone.utc) - timedelta(seconds=1000)
     before = len(executed)
     with pytest.raises(chat_service.ChatError) as e:                # 晚到的批准：按超时拒绝，不翻 running、不记审计
-        await agent_chat.begin_approval("t1", PLAN.turn_id, user_id=None, approve=True)
+        await agent_chat.begin_approval("t1", PLAN.turn_id, user_id=ADMIN_ID, is_admin=True, approve=True)
     assert e.value.code == ErrorCode.NOT_AWAITING_APPROVAL and len(executed) - before == 2 and len(added) == 1
     before = len(executed)
-    plan = await agent_chat.begin_approval("t1", PLAN.turn_id, user_id=None, approve=False)   # 人工拒绝不受超时限制
+    plan = await agent_chat.begin_approval("t1", PLAN.turn_id, user_id=ADMIN_ID, is_admin=True, approve=False)   # 人工拒绝不受超时限制
     assert added[-1].action == "deny" and len(executed) - before == 3
     row = None
     with pytest.raises(chat_service.ChatError) as e:
-        await agent_chat.begin_approval("t1", PLAN.turn_id, user_id=None, approve=False)
+        await agent_chat.begin_approval("t1", PLAN.turn_id, user_id=ADMIN_ID, is_admin=True, approve=False)
     assert e.value.code == ErrorCode.NOT_FOUND
 
 
@@ -315,3 +317,62 @@ async def test_agent_alias_still_routes(agent_wired):
     _loop_models(agent_wired)
     data = (await post_agent({"query": "问题", "stream": False}, path="/api/v1/chat/agent")).json()["data"]
     assert data["answer"] == "正式" and data["turn_id"] == str(PLAN.turn_id)
+
+async def test_approve_rejects_readonly_before_service(monkeypatch):
+    """B-perm-1 路由闸门：readonly 带着合法 token 也不能批准，且根本不会进入 begin_approval。"""
+    called = []
+
+    async def _begin(*a, **kw):
+        called.append(kw)
+        raise AssertionError("readonly 不应进入 begin_approval")
+
+    monkeypatch.setattr(agent_chat, "begin_approval", _begin)
+    async with AsyncClient(transport=ASGITransport(app=make_app()), base_url="http://test") as client:
+        r = await client.post(f"/api/v1/chat/{PLAN.turn_id}/approve", json={"approve": True}, headers={"Authorization": f"Bearer {TOKEN}"})
+    assert r.status_code == 403 and not called
+
+
+async def test_begin_approval_requires_session_owner_unless_admin(monkeypatch):
+    """B-perm-1 所有权：非 admin 只能批自己会话里的轮次（与 start_turn 的规则一致：所有者为空的会话只有 admin 能批）。"""
+    row = SimpleNamespace(session_id=PLAN.session_id, status=TurnStatus.waiting_user)
+    owner = {"id": uuid.UUID("00000000-0000-0000-0000-000000000002")}
+    me, other = uuid.UUID("00000000-0000-0000-0000-000000000003"), uuid.UUID("00000000-0000-0000-0000-000000000004")
+    added = []
+
+    class _Session:
+        async def execute(self, stmt):
+            text = str(stmt)
+            if "started_at" in text:    # since（挂起步的 started_at）
+                return SimpleNamespace(scalar=lambda: None)
+            if "FOR UPDATE" in text:    # 锁行（turns ... FOR UPDATE）
+                return SimpleNamespace(first=lambda: row)
+            if "user_id" in text:    # 所有权查询（SELECT ... user_id ...）
+                return SimpleNamespace(scalar_one_or_none=lambda: owner["id"])
+            return SimpleNamespace()    # UPDATE turns SET status=...
+
+        def add(self, obj):
+            added.append(obj)
+
+    @contextlib.asynccontextmanager
+    async def _scope(_tenant):
+        yield _Session()
+
+    monkeypatch.setattr(agent_chat, "session_scope", _scope)
+    monkeypatch.setattr(agent_chat, "get_settings", lambda: Settings(agent=AgentConfig(hitl=AgentHITLConfig(timeout_seconds=300))))
+
+    with pytest.raises(chat_service.ChatError) as e:    # 别人的会话
+        await agent_chat.begin_approval("t1", PLAN.turn_id, user_id=me, approve=True)
+    assert e.value.code == ErrorCode.NOT_FOUND and not added
+    owner["id"] = None    # 所有者为空的会话
+    with pytest.raises(chat_service.ChatError) as e:
+        await agent_chat.begin_approval("t1", PLAN.turn_id, user_id=me, approve=True)
+    assert e.value.code == ErrorCode.NOT_FOUND
+    owner["id"] = other
+    with pytest.raises(chat_service.ChatError) as e:    # token 里的 sub 不是 UUID
+        await agent_chat.begin_approval("t1", PLAN.turn_id, user_id=None, approve=True)
+    assert e.value.code == ErrorCode.NOT_FOUND
+    plan = await agent_chat.begin_approval("t1", PLAN.turn_id, user_id=other, approve=True)    # 会话所有者
+    assert plan.turn_id == PLAN.turn_id and added[-1].action == "approve"
+    owner["id"] = None
+    plan = await agent_chat.begin_approval("t1", PLAN.turn_id, user_id=None, is_admin=True, approve=True)    # admin 可批任何会话
+    assert plan.session_id == PLAN.session_id

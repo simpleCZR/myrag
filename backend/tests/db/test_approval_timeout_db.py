@@ -79,16 +79,16 @@ async def test_scan_expired_picks_only_old_waiting(db):
 async def test_late_approve_rejected_but_deny_allowed(db):
     turn_id = await _seed(status=TurnStatus.waiting_user, step_started=OLD)
     with pytest.raises(ChatError) as e:
-        await agent_chat.begin_approval(TENANT, turn_id, user_id=None, approve=True)
+        await agent_chat.begin_approval(TENANT, turn_id, user_id=None, is_admin=True, approve=True)
     assert e.value.code == ErrorCode.NOT_AWAITING_APPROVAL
     assert await _status(turn_id) == TurnStatus.waiting_user and await _audits(turn_id) == []   # 拒在翻 running 之前，不记审计
-    plan = await agent_chat.begin_approval(TENANT, turn_id, user_id=None, approve=False, comment="太久了")
+    plan = await agent_chat.begin_approval(TENANT, turn_id, user_id=None, is_admin=True, approve=False, comment="太久了")
     assert plan.turn_id == turn_id and await _status(turn_id) == TurnStatus.running
     assert [(a.action, a.detail["comment"], a.user_id) for a in await _audits(turn_id)] == [("deny", "太久了", None)]
 
 
 async def test_fresh_approve_flips_running(db):
     turn_id = await _seed(status=TurnStatus.waiting_user, step_started=datetime.now(timezone.utc))
-    plan = await agent_chat.begin_approval(TENANT, turn_id, user_id=None, approve=True, comment="可以")
+    plan = await agent_chat.begin_approval(TENANT, turn_id, user_id=None, is_admin=True, approve=True, comment="可以")
     assert plan.turn_id == turn_id and await _status(turn_id) == TurnStatus.running
     assert [a.action for a in await _audits(turn_id)] == ["approve"]
