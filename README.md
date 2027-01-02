@@ -45,6 +45,12 @@
 - 用例：`test_approval_owner_db.py` 新增 `test_admin_with_unknown_user_id_is_rejected`（176 行、5 条）；`tests/db` 102 passed。
 - 部署：镜像 `myrag-backend:0.1` label `org.opencontainers.image.revision=34dd6eb`；`82c1603` 的镜像保留为 `myrag-backend:rollback-20270102`，更早的 `rollback-20270101` 不动；仅重建 api，pg/redis 未重启。
 
+### 2027-01-02 · 待办 6：单测状态码断言 + 假会话补 flush
+
+- `parse_sse` 前未断言状态码：`tests/unit/test_chat_routes.py` 的 5 处调用里 2 处原本已有，3 处改为先 assert 200 再解析；非流式两处（stream: False 与别名路由）未改，留作后续。
+- 34dd6eb 给 `begin_approval` 加 flush 后，直接打服务层的两个单测因假 `_Session` 无 flush 失败（当时只跑了 `tests/db`）；两个假会话各补空 flush。教训：服务层改动提交前同时跑 `tests/unit` 与 `tests/db`。
+- 结果：`tests/unit` 623 passed（无库）；纯测试改动，不重建镜像。
+
 ### 待办（按优先级）
 
 1. `get_principal` 不回查 `users.role`：令牌到期前角色变更/删除不生效；refresh 不轮换、无 `jti`。
@@ -52,5 +58,5 @@
 3. `users` 表无 `role` CHECK、无 `is_active`；`audit_logs`/`sessions` 的 `user_id` 外键已为 `SET NULL`（base 迁移），删用户不会级联删审计。
 4. 审批超时单独错误码；`start_turn` 对 readonly 拒建会话；`feedback_turn` 限角色。
 5. 运维：`single.yml` 无迁移 one‑shot 服务，新迁移需手动 `docker compose run --rm api alembic upgrade head`；`rag_app` 口令改动需 `ALTER ROLE`（`10_app_role.sql` 仅首次初始化执行）；镜像 `/app/build/lib` 为构建残留可清理；建议补 `/readyz` 探针。
-6. 测试：`parse_sse` 前加状态码断言（`test_chat_routes.py` 有 5 处直接解析响应 `.content`）；pytest-asyncio fixture loop scope 告警已由 `asyncio_default_fixture_loop_scope = "function"` 处理，`tests/db` 全量无告警。
+6. 测试：`parse_sse` 前的状态码断言已补（`tests/unit/test_chat_routes.py` 三处直接解析改为先断言 200，另两处原本已有）；`begin_approval` 加 flush 后两个服务层单测的假 `_Session` 补了空 flush；`tests/unit` 623 passed、`tests/db` 102 passed。pytest-asyncio fixture loop scope 告警已由 `asyncio_default_fixture_loop_scope = "function"` 处理，`tests/db` 全量无告警。
 7. `begin_approval` 对已删除/不存在用户的 admin 令牌写审计撞外键 → 500 —— 已修复（提交 34dd6eb）：flush 捕 `IntegrityError` 返回 40101；回查 `users` 因租户 RLS 不可用，见变更记录。

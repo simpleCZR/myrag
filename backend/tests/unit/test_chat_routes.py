@@ -172,7 +172,9 @@ async def test_agent_write_tool_suspends_without_turn_end(agent_wired):
     registry.register_structured("danger", "删除", DangerArgs, coroutine=danger, side_effect=True)
     w = agent_wired
     w.models["light"] = ScriptedModel(script=[{TCS: [{"name": "danger", "args": {"target": "x"}}]}])
-    events = parse_sse((await post_agent({"query": "问题"})).content.decode("utf-8"))
+    r = await post_agent({"query": "问题"})
+    assert r.status_code == 200
+    events = parse_sse(r.content.decode("utf-8"))
     assert [name for name, _ in events] == ["step", TC, "step", "interrupt"]    # 等人批准：没有 turn_end
     assert events[-1][1]["name"] == "danger" and "T" in events[-1][1]["expires_at"]
     assert len(w.saved["run"]) == 1 and w.saved["memory"] == []
@@ -215,7 +217,9 @@ async def _suspend(w, monkeypatch, saver):
 
     monkeypatch.setattr(agent_chat, "_saver", _shared)
     w.models["light"] = ScriptedModel(script=[{TCS: [{"name": "danger", "args": {"target": "x"}}]}])
-    events = parse_sse((await post_agent({"query": "问题"})).content.decode("utf-8"))
+    r = await post_agent({"query": "问题"})
+    assert r.status_code == 200
+    events = parse_sse(r.content.decode("utf-8"))
     assert [name for name, _ in events] == ["step", TC, "step", "interrupt"]
     approved = []
 
@@ -249,7 +253,9 @@ async def test_approve_resumes_from_checkpoint_and_runs_tool(agent_wired, monkey
 async def test_reject_skips_tool_and_tells_model(agent_wired, monkeypatch):
     w = agent_wired
     await _suspend(w, monkeypatch, InMemorySaver())
-    events = parse_sse((await post_approve(PLAN.turn_id, {"approve": False})).content.decode("utf-8"))
+    r = await post_approve(PLAN.turn_id, {"approve": False})
+    assert r.status_code == 200
+    events = parse_sse(r.content.decode("utf-8"))
     assert [name for name, _ in events] == ["tool_result", "token", "turn_end"]
     assert events[0][1]["status"] == "skipped" and "拒绝" in events[0][1]["preview"]
     assert w.saved["memory"][0][1]["steps"][-1]["error"].startswith("用户拒绝执行")   # 审计里要能看出为什么 skipped
@@ -271,6 +277,8 @@ async def test_begin_approval_checks_status_and_writes_audit(monkeypatch):
     since = {"v": None}            # 第二次 execute 的返回：挂起那一步的 started_at（None = 没记录到，未到期）
 
     class _Session:
+        async def flush(self):
+            pass
         n = 0                   # 每个会话自己的调用序：0 锁行查状态；1 挂起那一步 started_at；2 翻 running
 
         async def execute(self, stmt):
@@ -340,6 +348,8 @@ async def test_begin_approval_requires_session_owner_unless_admin(monkeypatch):
     added = []
 
     class _Session:
+        async def flush(self):
+            pass
         async def execute(self, stmt):
             text = str(stmt)
             if "started_at" in text:    # since（挂起步的 started_at）
