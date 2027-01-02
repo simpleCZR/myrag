@@ -18,6 +18,7 @@ from langchain_core.messages import AIMessageChunk
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.types import Command
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 
 from app.core.agent.graph import build_graph
 from app.core.agent.persist import persist_turn
@@ -246,4 +247,8 @@ async def begin_approval(tenant_id: str, turn_id, *, user_id, approve: bool,
         session.add(AuditLog(tenant_id=tenant_id, user_id=user_id, action="approve" if approve else "deny",
                              target=str(turn_id),
                              detail={"approve": approve, "comment": comment or "", "session_id": str(row.session_id)}))
+        try:  # 审计外键：令牌指向已删除/不存在的用户时，不能让 fk_audit_logs_user_id_users 变成 500
+            await session.flush()
+        except IntegrityError:
+            raise ChatError(ErrorCode.UNAUTHENTICATED, "用户不存在或已删除") from None
     return TurnPlan(turn_id, row.session_id, "", ())

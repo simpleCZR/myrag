@@ -158,3 +158,19 @@ async def test_orphan_session_only_admin_can_approve(db):
     await agent_chat.begin_approval(TENANT, turn_id, user_id=None, approve=True, is_admin=True)
     assert await _status(turn_id) == TurnStatus.running
     assert await _audits(turn_id) == ["approve"]  # 审计 actor 为 None：现状固化（README 待办 2）
+
+
+async def test_admin_with_unknown_user_id_is_rejected(db):
+#    admin 令牌指向已删除/不存在的 UUID：写审计会撞 audit_logs.user_id 外键 → 曾是 500。
+#    修后在翻 running / 写审计之前返回 40101；admin + user_id=None 的路径不受影响（见上一条用例）。
+    owner = await _any_user()
+    if owner is None:
+        pytest.skip("users 表为空，没有可用的会话所有者")
+    turn_id = await _seed(TurnStatus.waiting_user, owner=owner)
+    before = await _audit_count()
+    with pytest.raises(ChatError) as ei:
+        await agent_chat.begin_approval(TENANT, turn_id, user_id=uuid.uuid4(), approve=True, is_admin=True)
+    assert ei.value.code == ErrorCode.UNAUTHENTICATED
+    assert await _status(turn_id) == TurnStatus.waiting_user
+    assert await _audits(turn_id) == []
+    assert await _audit_count() == before
