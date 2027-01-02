@@ -30,7 +30,7 @@ _LOOKUP = text(
     "select id, tenant_id, username, password_hash, role "
     "from public.app_find_user_by_username(:username)")
 _LOOKUP_BY_ID = text(
-    "select id, tenant_id, username, password_hash, role "
+    "select id, tenant_id, role "
     "from public.app_find_user_by_id(:t, :i)")
 
 
@@ -61,15 +61,21 @@ async def find_user_by_username(username: str) -> AuthUser | None:
     return AuthUser(id=row["id"], tenant_id=row["tenant_id"], username=row["username"],
                     password_hash=row["password_hash"], role=row["role"])
 
+@dataclass(frozen=True)
+class UserRole:
+    """app_find_user_by_id 的一行：只有 id / tenant_id / role，不带用户名和密码散列。"""
+    id: uuid.UUID
+    tenant_id: str
+    role: str
 
-async def find_user_by_id(*, tenant_id: str, user_id: uuid.UUID) -> AuthUser | None:
-    """按 (tenant_id, id) 回查用户，给 get_principal / refresh 用：用户还在才放行，角色以库为准。"""
+
+async def find_user_by_id(*, tenant_id: str, user_id: uuid.UUID) -> UserRole | None:
+    """按 (tenant_id, id) 回查用户，给 get_principal / refresh 用：用户还在才放行，角色以库为准。库函数只回 id / tenant_id / role。"""
     async with get_session_factory()() as session:
         row = (await session.execute(_LOOKUP_BY_ID, {"t": tenant_id, "i": user_id})).mappings().first()
     if row is None:
         return None
-    return AuthUser(id=row["id"], tenant_id=row["tenant_id"], username=row["username"],
-                    password_hash=row["password_hash"], role=row["role"])
+    return UserRole(id=row["id"], tenant_id=row["tenant_id"], role=row["role"])
 
 async def authenticate(username: str, password: str) -> AuthUser | None:
     """用户名或密码不对都返回 None，由接口报同一句话，不透露是哪一个。"""
