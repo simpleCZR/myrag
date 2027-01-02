@@ -80,7 +80,7 @@ async def test_late_approve_rejected_but_deny_allowed(db):
     turn_id = await _seed(status=TurnStatus.waiting_user, step_started=OLD)
     with pytest.raises(ChatError) as e:
         await agent_chat.begin_approval(TENANT, turn_id, user_id=None, is_admin=True, approve=True)
-    assert e.value.code == ErrorCode.NOT_AWAITING_APPROVAL
+    assert e.value.code == ErrorCode.APPROVAL_TIMEOUT
     assert await _status(turn_id) == TurnStatus.waiting_user and await _audits(turn_id) == []   # 拒在翻 running 之前，不记审计
     plan = await agent_chat.begin_approval(TENANT, turn_id, user_id=None, is_admin=True, approve=False, comment="太久了")
     assert plan.turn_id == turn_id and await _status(turn_id) == TurnStatus.running

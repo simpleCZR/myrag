@@ -18,7 +18,7 @@
 - 历史提交中曾含开发口令，已全部轮换失效；不改写 git 历史。
 - 启动顺序：先 `docker compose -f deploy/docker-compose.dev.yml --env-file deploy/.env up -d`（pg/redis），再 `docker compose -f deploy/docker-compose.single.yml --env-file deploy/.env up -d`（api）。新机器先 `docker volume create myrag-single_data`。
 - 端口只发布到 `127.0.0.1`，勿改 `0.0.0.0`。
-- 本地跑 pytest / 直连数据库：`. scripts\test-env.ps1` 把 deploy\.env 里的两条 DSN 注入当前 PowerShell 会话（不写注册表、不打印口令）。
+- 本地跑 pytest / 直连数据库：`. scripts\test-env.ps1` 读 `deploy\.env` 口令与 compose 模板拼装两条 DSN 注入当前 PowerShell 会话（不写注册表、不打印口令；脚本不含连接串）。
 - 配置里的数据库 DSN 不得是占位值（`rag:rag`、`pg-host` 等），进程启动时直接拒绝；凭据只经 `CONFIG_ENV_DATABASE__*` 注入，不进 yaml。
 
 ## 变更记录与待办
@@ -60,12 +60,21 @@
 - 34dd6eb 给 `begin_approval` 加 flush 后，直接打服务层的两个单测因假 `_Session` 无 flush 失败（当时只跑了 `tests/db`）；两个假会话各补空 flush。教训：服务层改动提交前同时跑 `tests/unit` 与 `tests/db`。
 - 结果：`tests/unit` 623 passed（无库）；纯测试改动，不重建镜像。
 
+### 2027-01-02 · 待办 4①：审批超时单独错误码 + 脚本硬编码凭据清理 —— 已交付
+
+- 新增 `ErrorCode.APPROVAL_TIMEOUT = 40903`（HTTP 409，与 40902 同状态码）：`begin_approval` 的超时分支改抛 40903，消息仍为「审批已超时，按拒绝处理」，不翻 running、只写一次 deny 审计。
+- 语义：扫描前到达的晚到批准 → 40903（轮次仍 waiting_user，一分钟内由 approval_timeout 按超时收尾）；扫描收尾后的晚到批准 → 40902（轮次已 completed，不在等待）。
+- `HTTP_STATUS` 加 409 映射；`approval_timeout` 模块说明同步。
+- 验证：`tests/db/test_approval_timeout_db.py`、`tests/unit/test_chat_routes.py`、`tests/unit/test_constants.py` 同步到 40903；e2e `test_approval_timeout_e2e.py` 新增「拨表后、扫描前批准 → 40903」，收尾后 40902 与原文一致。
+- 结果：`tests/unit` 633 passed、`tests/db` 111 passed、e2e 1 passed（同一注入下连跑，见 test-env.ps1）。
+- `scripts/test-env.ps1` 不再含连接串：改为读 `deploy/.env` 口令与 compose 模板拼装两条 DSN 注入当前会话，不打印口令；旧口令已轮换。
+- 部署：待重建镜像（线上仍为旧行为 40902），重建后补记。
 ### 待办（按优先级）
 
 1. 每请求回查 `users.role` 已交付（提交 a8aa9d5、e303ff9，见变更记录）；剩余：refresh 不轮换、无 `jti`。
 2. `user_uuid` 对非 UUID `sub` 记 `None` 不拦截 —— 已修复（提交 a8aa9d5）：`lookup_principal` 对非 UUID `sub` 与查不到的用户统一 40101，请求到不了审计层。
 3. `users` 表无 `role` CHECK、无 `is_active`；`audit_logs`/`sessions` 的 `user_id` 外键已为 `SET NULL`（base 迁移），删用户不会级联删审计。
-4. 审批超时单独错误码；`start_turn` 对 readonly 拒建会话；`feedback_turn` 限角色。
+4. 审批超时单独错误码 —— 已交付（见变更记录）；剩余：`start_turn` 对 readonly 拒建会话；`feedback_turn` 限角色。
 5. 运维：`single.yml` 无迁移 one‑shot 服务，新迁移需手动 `docker compose run --rm api alembic upgrade head`；`rag_app` 口令改动需 `ALTER ROLE`（`10_app_role.sql` 仅首次初始化执行）；镜像 `/app/build/lib` 为构建残留可清理；建议补 `/readyz` 探针。
 6. 测试：`parse_sse` 前的状态码断言已补（`tests/unit/test_chat_routes.py` 三处直接解析改为先断言 200，另两处原本已有）；`begin_approval` 加 flush 后两个服务层单测的假 `_Session` 补了空 flush；`tests/unit` 623 passed、`tests/db` 102 passed。pytest-asyncio fixture loop scope 告警已由 `asyncio_default_fixture_loop_scope = "function"` 处理，`tests/db` 全量无告警。
 7. `begin_approval` 对已删除/不存在用户的 admin 令牌写审计撞外键 → 500 —— 已修复（提交 34dd6eb）：flush 捕 `IntegrityError` 返回 40101；回查 `users` 因租户 RLS 不可用，见变更记录。

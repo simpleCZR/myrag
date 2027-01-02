@@ -33,6 +33,7 @@ class ErrorCode(IntEnumLike):
     NOT_FOUND = 40401 # 404
     DUPLICATE_CONTENT = 40901 # 409 冲突：content_hash 重复且未 force；删除处理中的文档，或非空且含处理中文档的知识库，或含在飞轮次的会话
     NOT_AWAITING_APPROVAL = 40902
+    APPROVAL_TIMEOUT = 40903  # 409 人工批准晚于超时阈值；扫描器随后会按超时收尾
     BUDGET_EXCEEDED = 42201 # 422
     RATE_LIMITED = 42901 # 429
     RETRIEVAL_FAILED = 50001 # 500

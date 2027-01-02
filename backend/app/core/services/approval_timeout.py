@@ -5,7 +5,7 @@
   不加列、不迁移；要精确到挂起时刻再加 turns.waiting_since，只改这一条 SELECT。
 - 扫描跨租户：与 reconcile 同一模式——migration_url 只读、一条固定 SELECT、不接收外部输入（红线 24 的第二个例外）。
 - 逐轮处理在该租户的 RLS 会话里：FOR UPDATE 锁行，仍 waiting_user 才动；先翻成 running 再恢复图，
-  晚到的人工批准会在 begin_approval 被 40902 挡住；审计写 deny/timeout。恢复流没人看，排空即可，落库在流里完成。
+  晚到的人工批准会在 begin_approval 被 40903 挡住；审计写 deny/timeout。恢复流没人看，排空即可，落库在流里完成。
 - redis 多副本用 RedisLock 保证同一时刻一个副本在扫；local 单进程不需要。
 """
 from __future__ import annotations

@@ -39,4 +39,5 @@ def test_every_error_code_has_http_status():
     codes = {v for k, v in vars(ErrorCode).items() if k.isupper() and isinstance(v, int)}
     assert codes and set(HTTP_STATUS) == codes, codes ^ set(HTTP_STATUS)
     assert HTTP_STATUS[ErrorCode.NOT_AWAITING_APPROVAL] == 409
+    assert HTTP_STATUS[ErrorCode.APPROVAL_TIMEOUT] == 409
     assert HTTP_STATUS[ErrorCode.AGENT_TURN_ABORTED] == 500

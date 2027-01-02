@@ -1,5 +1,5 @@
 """审批超时端到端（9-3，需要 PG + 真图）：写工具挂起 → 把挂起那一步拨到到期前 → 直接调扫描入口（不等 60 秒定时）
-→ 恢复流把该步记 skipped + 超时文本、轮次 completed；审计 deny(timeout)；晚到的人工批准 40902。"""
+→ 恢复流把该步记 skipped + 超时文本、轮次 completed；审计 deny(timeout)；扫描前的晚到批准 40903，扫描收尾后的晚到批准 40902。"""
 from __future__ import annotations
 
 import pytest
@@ -58,6 +58,8 @@ async def test_timeout_expires_to_rejected_and_finishes(c, monkeypatch):
 
     await _sql(f"update {ToolCall.__tablename__} set started_at = now() - interval '400 seconds' where turn_id = :t",   # 等待起点拨到 300 秒前
                {"t": turn_id})
+    r = await c.post(f"/api/v1/chat/{turn_id}/approve", headers=_headers(), json={"approve": True})  # 扫描前的晚到批准：按超时拒绝 40903
+    assert r.status_code != 200 and r.json()["code"] == 40903
     assert await approval_timeout.run_once() == 1                               # 扫到并处理这一轮
     assert await approval_timeout.run_once() == 0                               # 已处理：不再挑到
 

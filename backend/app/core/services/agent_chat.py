@@ -242,7 +242,7 @@ async def begin_approval(tenant_id: str, turn_id, *, user_id, approve: bool,
             select(func.min(ToolCall.started_at)).where(
                 ToolCall.turn_id == turn_id, ToolCall.status == ToolCallStatus.running))).scalar()
         if approve and since is not None and since < datetime.now(timezone.utc) - timedelta(seconds=get_settings().agent.hitl.timeout_seconds):
-            raise ChatError(ErrorCode.NOT_AWAITING_APPROVAL, "审批已超时，按拒绝处理")   # 扫描器（approval_timeout）一分钟内按超时收尾
+            raise ChatError(ErrorCode.APPROVAL_TIMEOUT, "审批已超时，按拒绝处理")   # 扫描器（approval_timeout）一分钟内按超时收尾
         await session.execute(update(Turn).where(Turn.id == turn_id).values(status=TurnStatus.running))  # §3.6：waiting_user → running，再恢复图
         session.add(AuditLog(tenant_id=tenant_id, user_id=user_id, action="approve" if approve else "deny",
                              target=str(turn_id),

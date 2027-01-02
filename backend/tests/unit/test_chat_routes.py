@@ -313,7 +313,7 @@ async def test_begin_approval_checks_status_and_writes_audit(monkeypatch):
     before = len(executed)
     with pytest.raises(chat_service.ChatError) as e:                # 晚到的批准：按超时拒绝，不翻 running、不记审计
         await agent_chat.begin_approval("t1", PLAN.turn_id, user_id=ADMIN_ID, is_admin=True, approve=True)
-    assert e.value.code == ErrorCode.NOT_AWAITING_APPROVAL and len(executed) - before == 2 and len(added) == 1
+    assert e.value.code == ErrorCode.APPROVAL_TIMEOUT and len(executed) - before == 2 and len(added) == 1
     before = len(executed)
     plan = await agent_chat.begin_approval("t1", PLAN.turn_id, user_id=ADMIN_ID, is_admin=True, approve=False)   # 人工拒绝不受超时限制
     assert added[-1].action == "deny" and len(executed) - before == 3
