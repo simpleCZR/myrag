@@ -6,6 +6,7 @@ from dataclasses import replace
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
+from app.api import deps
 from app.api.errors import ApiError, ApiResponse
 from app.api.security import Principal, TokenError, issue_token, parse_token
 from app.core.config.constants import ErrorCode
@@ -65,9 +66,9 @@ async def login(body: LoginRequest) -> ApiResponse:
 
 @router.post("/refresh", response_model=ApiResponse)
 async def refresh(body: RefreshRequest) -> ApiResponse:
-    """只认 typ=refresh 的 token，拿 access token 来换会被拒。不查库，不轮换 refresh token。"""
+    """只认 typ=refresh 的 token，拿 access token 来换会被拒。回查用户还在、角色以库为准；不轮换 refresh token。"""
     try:
-        principal = parse_token(body.refresh_token, expected_type="refresh")
+        principal = await deps.lookup_principal(parse_token(body.refresh_token, expected_type="refresh"))
     except TokenError:
         raise ApiError(ErrorCode.UNAUTHENTICATED, "refresh_token 无效或已过期")
     return ApiResponse(data=Refreshed(

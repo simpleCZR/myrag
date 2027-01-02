@@ -29,6 +29,9 @@ _USERNAME_RE = re.compile(r"^[A-Za-z0-9_.@-]{3,128}$")
 _LOOKUP = text(
     "select id, tenant_id, username, password_hash, role "
     "from public.app_find_user_by_username(:username)")
+_LOOKUP_BY_ID = text(
+    "select id, tenant_id, username, password_hash, role "
+    "from public.app_find_user_by_id(:t, :i)")
 
 
 @dataclass(frozen=True)
@@ -58,6 +61,15 @@ async def find_user_by_username(username: str) -> AuthUser | None:
     return AuthUser(id=row["id"], tenant_id=row["tenant_id"], username=row["username"],
                     password_hash=row["password_hash"], role=row["role"])
 
+
+async def find_user_by_id(*, tenant_id: str, user_id: uuid.UUID) -> AuthUser | None:
+    """按 (tenant_id, id) 回查用户，给 get_principal / refresh 用：用户还在才放行，角色以库为准。"""
+    async with get_session_factory()() as session:
+        row = (await session.execute(_LOOKUP_BY_ID, {"t": tenant_id, "i": user_id})).mappings().first()
+    if row is None:
+        return None
+    return AuthUser(id=row["id"], tenant_id=row["tenant_id"], username=row["username"],
+                    password_hash=row["password_hash"], role=row["role"])
 
 async def authenticate(username: str, password: str) -> AuthUser | None:
     """用户名或密码不对都返回 None，由接口报同一句话，不透露是哪一个。"""

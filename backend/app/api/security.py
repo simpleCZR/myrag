@@ -53,5 +53,8 @@ def parse_token(token: str, *, expected_type: str = "access") -> Principal:
         raise TokenError("tenant_id 缺失")
     if payload.get("typ") != expected_type:
         raise TokenError(f"token 类型不符，需要 {expected_type}")
+    role = payload.get("role")
+    if role not in ("admin", "member", "readonly"):   # 与 services.auth.ROLES 一致；不让 security 依赖服务层
+        raise TokenError("role 缺失或不合法")
     return Principal(user_id=str(payload["sub"]), tenant_id=payload["tenant_id"],
-                     role=str(payload.get("role") or "member"), token_type=expected_type)
+                     role=role, token_type=expected_type)

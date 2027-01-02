@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import uuid
+from dataclasses import replace
 
 from fastapi import Depends
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -12,6 +13,7 @@ from sqlalchemy import select
 
 from app.core.config.constants import ErrorCode
 from app.core.db import session_scope
+from app.core.services import auth as auth_service
 from app.core.db.models import KnowledgeBase
 from app.core.db.tenant_ctx import current_tenant, set_tenant
 from app.api.errors import ApiError
@@ -30,9 +32,25 @@ async def get_principal(
         principal = parse_token(credentials.credentials)
     except TokenError:
         raise ApiError(ErrorCode.UNAUTHENTICATED, "token 无效或已过期")
+    principal = await lookup_principal(principal)
     set_tenant(principal.tenant_id)
     return principal
 
+
+async def lookup_principal(principal: Principal) -> Principal:
+    """回查 users：用户还在才放行，角色以库为准（令牌里的 role 只是签发那一刻的快照）。
+
+    走 app_find_user_by_id 这个库函数：users 上有强制行级安全策略，应用连接不设租户直接查会一行都看不到；
+    业务请求又不能用不受策略约束的连接（红线 24）。查到的行只在认证层用，不进响应。
+    """
+    try:
+        user_id = uuid.UUID(principal.user_id)
+    except ValueError:
+        raise ApiError(ErrorCode.UNAUTHENTICATED, "用户不存在或已被删除") from None
+    user = await auth_service.find_user_by_id(tenant_id=principal.tenant_id, user_id=user_id)
+    if user is None:
+        raise ApiError(ErrorCode.UNAUTHENTICATED, "用户不存在或已被删除")
+    return replace(principal, role=user.role)
 
 def require_roles(*roles: str):
     """角色依赖：require_roles("admin")。角色是 users.role 里的值。"""
