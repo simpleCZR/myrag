@@ -68,7 +68,7 @@
 - 验证：`tests/db/test_approval_timeout_db.py`、`tests/unit/test_chat_routes.py`、`tests/unit/test_constants.py` 同步到 40903；e2e `test_approval_timeout_e2e.py` 新增「拨表后、扫描前批准 → 40903」，收尾后 40902 与原文一致。
 - 结果：`tests/unit` 633 passed、`tests/db` 111 passed、e2e 1 passed（同一注入下连跑，见 test-env.ps1）。
 - `scripts/test-env.ps1` 不再含连接串：改为读 `deploy/.env` 口令与 compose 模板拼装两条 DSN 注入当前会话，不打印口令；旧口令已轮换。
-- 部署：待重建镜像（线上仍为旧行为 40902），重建后补记。
+- 部署：已重建。镜像 `myrag-backend:0.1`（Id `2ca14b936492`，label revision `bcafd7e`，构建于 2027-01-02 21:35）；重建前打回滚标签 `rollback-20270102-3` = 旧镜像 `65457c1d9bc7`（Rev 2ac8346，旧行为 40902）；按 L9 用法 `up -d api` 重建容器 `38ddae710271`（21:42），70 s 转 healthy、`/health` 200、启动日志无 Traceback/ERROR；线上现为 40903。
 ### 待办（按优先级）
 
 1. 每请求回查 `users.role` 已交付（提交 a8aa9d5、e303ff9，见变更记录）；剩余：refresh 不轮换、无 `jti`。
