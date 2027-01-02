@@ -5,7 +5,8 @@
 1. 在 deploy/.env 填入 compose 所需的密钥变量（该文件不入库）。
 2. 首次启动前先创建数据卷：docker volume create myrag-single_data
    single.yml 以 external 方式引用该卷，它不随 compose down -v 删除。
-3. 启动：docker compose -f deploy/docker-compose.single.yml --env-file deploy/.env up -d
+3. 镜像有变更或新机器首次启动时先构建：docker build --label org.opencontainers.image.revision=<HEAD 短哈希> -t myrag-backend:0.1 backend（Dockerfile 与 .dockerignore 在 backend/，label 用于追溯 Rev）
+4. 启动：docker compose -f deploy/docker-compose.single.yml --env-file deploy/.env up -d
    服务只绑定 127.0.0.1:8000，可用 curl http://127.0.0.1:8000/health 检查。
 
 本地向量/重排模型清单见 deploy/models.container.yaml（只读挂载进容器）。
@@ -36,6 +37,14 @@
 - `users` 表只有一行真实用户且 `audit_logs.user_id` 有外键，测试在专用租户 `hitl-own-t1` 内用迁移角色插入/删除 `hitl-own-` 前缀的临时第二身份，teardown 清理，不触碰真实用户。
 - 验证：`tests/db` 101 passed（无 skip；所有权两条此前因 `users` 仅一行而 skip）。
 
+### 2027-01-02 · B‑perm‑1 补修：审批审计外键 500 → 40101 —— 已交付（提交 34dd6eb）
+
+- `begin_approval`：写入 `audit_logs` 后 `flush()`，捕获 `IntegrityError` 抛 `ChatError(UNAUTHENTICATED)`，由 `session_scope` 回滚；admin 令牌指向已删除/不存在的用户时由 500 变为 40101，轮次状态与审计零变化。
+- 不用“回查 `users`”方案：`users` 表有租户 RLS，`session_scope` 内回查会把其他租户的真实 owner 误判为不存在。
+- 不改两条现有行为：`user_id=None`（admin，审计 actor 为 None）与非 owner / 不存在 UUID 的 member（40401）。
+- 用例：`test_approval_owner_db.py` 新增 `test_admin_with_unknown_user_id_is_rejected`（176 行、5 条）；`tests/db` 102 passed。
+- 部署：镜像 `myrag-backend:0.1` label `org.opencontainers.image.revision=34dd6eb`；`82c1603` 的镜像保留为 `myrag-backend:rollback-20270102`，更早的 `rollback-20270101` 不动；仅重建 api，pg/redis 未重启。
+
 ### 待办（按优先级）
 
 1. `get_principal` 不回查 `users.role`：令牌到期前角色变更/删除不生效；refresh 不轮换、无 `jti`。
@@ -44,4 +53,4 @@
 4. 审批超时单独错误码；`start_turn` 对 readonly 拒建会话；`feedback_turn` 限角色。
 5. 运维：`single.yml` 无迁移 one‑shot 服务，新迁移需手动 `docker compose run --rm api alembic upgrade head`；`rag_app` 口令改动需 `ALTER ROLE`（`10_app_role.sql` 仅首次初始化执行）；镜像 `/app/build/lib` 为构建残留可清理；建议补 `/readyz` 探针。
 6. 测试：`parse_sse` 前加状态码断言（`test_chat_routes.py` 有 5 处直接解析响应 `.content`）；pytest-asyncio fixture loop scope 告警已由 `asyncio_default_fixture_loop_scope = "function"` 处理，`tests/db` 全量无告警。
-7. `begin_approval` 不回查 `users`：admin 令牌指向已删除/不存在的 UUID 时，写审计撞 `fk_audit_logs_user_id_users` → 500（非 owner 路径已被 40401 挡住）。建议写审计前回查 `users` 并返回 40101。
+7. `begin_approval` 对已删除/不存在用户的 admin 令牌写审计撞外键 → 500 —— 已修复（提交 34dd6eb）：flush 捕 `IntegrityError` 返回 40101；回查 `users` 因租户 RLS 不可用，见变更记录。
