@@ -30,6 +30,7 @@
 - 补修 e303ff9：`find_user_by_id` 末尾 `return UserRole(...)` 曾缩进到 `if row is None:` 块内成死代码，函数落空返回 None，所有带令牌请求 40101；改缩进后恢复。
 - 验证：新增 `tests/db/test_principal_recheck_db.py`（真库：回查 200、改角色后令牌快照被覆盖、删用户 401、刷新链路）与 `tests/unit/test_principal_recheck.py`；`tests/db` 5 passed、`tests/unit` 633 passed。
 - 待办 2 随之解决：非 UUID `sub` 在 `get_principal` 即被 40101 拦下，请求到不了审计层。
+- 部署：镜像 `myrag-backend:0.1` label `org.opencontainers.image.revision=2ac8346`；`34dd6eb` 的原镜像在重建时因 containerd 存储失引用被删，已从 `34dd6eb` 源码重建等价镜像保留为 `myrag-backend:rollback-20270102-2`，更早的 `rollback-20270102`/`rollback-20270101` 不动；仅重建 api，pg/redis 未重启，约 80s 后 healthy，`/health` 200。
 
 ### 2027-01-02 · B‑perm‑1：人工审批（approve）权限收紧 —— 已交付（提交 82c1603）
 
