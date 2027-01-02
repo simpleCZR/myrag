@@ -191,7 +191,9 @@ async def test_agent_without_decision_model_is_50301(agent_wired):
 async def test_agent_non_stream_returns_merged_json(agent_wired):
     w = agent_wired
     _loop_models(w)
-    data = (await post_agent({"query": "问题", "stream": False})).json()["data"]
+    r = await post_agent({"query": "问题", "stream": False})
+    assert r.status_code == 200
+    data = r.json()["data"]
     assert data["answer"] == "正式" and "interrupt" not in data
     assert [e["event"] for e in data["process"]] == ["step", TC, "step", "tool_result"]
     assert data["turn_id"] == str(PLAN.turn_id)
@@ -323,7 +325,9 @@ async def test_begin_approval_checks_status_and_writes_audit(monkeypatch):
 
 async def test_agent_alias_still_routes(agent_wired):
     _loop_models(agent_wired)
-    data = (await post_agent({"query": "问题", "stream": False}, path="/api/v1/chat/agent")).json()["data"]
+    r = await post_agent({"query": "问题", "stream": False}, path="/api/v1/chat/agent")
+    assert r.status_code == 200
+    data = r.json()["data"]
     assert data["answer"] == "正式" and data["turn_id"] == str(PLAN.turn_id)
 
 async def test_approve_rejects_readonly_before_service(monkeypatch):
