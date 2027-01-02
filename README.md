@@ -23,6 +23,14 @@
 
 ## 变更记录与待办
 
+### 2027-01-02 · 待办 1/2：每请求回查用户、角色以库为准 —— 已交付（提交 a8aa9d5、e303ff9）
+
+- `deps.lookup_principal`：`get_principal` 解析令牌后经库函数 `app_find_user_by_id(tenant_id, id)` 回查 `users`，查不到返回 40101，查到则 `replace(principal, role=user.role)`，之后才 `set_tenant`。令牌里的 `role` 只是签发时的快照。
+- 回查不在 `session_scope` 内，也不用绕 RLS 的连接（红线 24）：库函数 `SECURITY DEFINER`、属主 BYPASSRLS，只返回 `id, tenant_id, role` 三列；`auth.find_user_by_id` 用 `get_session_factory()` 的独立只读会话调用，返回冻结的 `UserRole`。
+- 补修 e303ff9：`find_user_by_id` 末尾 `return UserRole(...)` 曾缩进到 `if row is None:` 块内成死代码，函数落空返回 None，所有带令牌请求 40101；改缩进后恢复。
+- 验证：新增 `tests/db/test_principal_recheck_db.py`（真库：回查 200、改角色后令牌快照被覆盖、删用户 401、刷新链路）与 `tests/unit/test_principal_recheck.py`；`tests/db` 5 passed、`tests/unit` 633 passed。
+- 待办 2 随之解决：非 UUID `sub` 在 `get_principal` 即被 40101 拦下，请求到不了审计层。
+
 ### 2027-01-02 · B‑perm‑1：人工审批（approve）权限收紧 —— 已交付（提交 82c1603）
 
 - 路由 `POST /api/v1/chat/{turn_id}/approve` 增加角色门 `require_roles("admin","member")`：readonly 40301、无令牌 40101。
@@ -53,8 +61,8 @@
 
 ### 待办（按优先级）
 
-1. `get_principal` 不回查 `users.role`：令牌到期前角色变更/删除不生效；refresh 不轮换、无 `jti`。
-2. `user_uuid` 对非 UUID `sub` 记 `None` 不拦截 → admin 令牌可能出现审计 actor 为空；建议改 401 或强制回查。
+1. 每请求回查 `users.role` 已交付（提交 a8aa9d5、e303ff9，见变更记录）；剩余：refresh 不轮换、无 `jti`。
+2. `user_uuid` 对非 UUID `sub` 记 `None` 不拦截 —— 已修复（提交 a8aa9d5）：`lookup_principal` 对非 UUID `sub` 与查不到的用户统一 40101，请求到不了审计层。
 3. `users` 表无 `role` CHECK、无 `is_active`；`audit_logs`/`sessions` 的 `user_id` 外键已为 `SET NULL`（base 迁移），删用户不会级联删审计。
 4. 审批超时单独错误码；`start_turn` 对 readonly 拒建会话；`feedback_turn` 限角色。
 5. 运维：`single.yml` 无迁移 one‑shot 服务，新迁移需手动 `docker compose run --rm api alembic upgrade head`；`rag_app` 口令改动需 `ALTER ROLE`（`10_app_role.sql` 仅首次初始化执行）；镜像 `/app/build/lib` 为构建残留可清理；建议补 `/readyz` 探针。
