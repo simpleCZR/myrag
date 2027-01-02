@@ -15,7 +15,7 @@
 - `deploy/.env` 不入库；模板见 `deploy/.env.example`。
 - `rag` 仅用于迁移，应用运行使用受 RLS 约束的 `rag_app`；口令由 `deploy/.env` 提供，`deploy/init-dev/10_app_role.sql` 经 `\getenv` 读取，不落值。
 - 历史提交中曾含开发口令，已全部轮换失效；不改写 git 历史。
-- 启动顺序：先 `docker compose -f deploy/docker-compose.dev.yml up -d`（pg/redis），再 `docker compose -f deploy/docker-compose.single.yml up -d`（api）。新机器先 `docker volume create myrag-single_data`。
+- 启动顺序：先 `docker compose -f deploy/docker-compose.dev.yml --env-file deploy/.env up -d`（pg/redis），再 `docker compose -f deploy/docker-compose.single.yml --env-file deploy/.env up -d`（api）。新机器先 `docker volume create myrag-single_data`。
 - 端口只发布到 `127.0.0.1`，勿改 `0.0.0.0`。
 - 本地跑 pytest / 直连数据库：`. scripts\test-env.ps1` 把 deploy\.env 里的两条 DSN 注入当前 PowerShell 会话（不写注册表、不打印口令）。
 - 配置里的数据库 DSN 不得是占位值（`rag:rag`、`pg-host` 等），进程启动时直接拒绝；凭据只经 `CONFIG_ENV_DATABASE__*` 注入，不进 yaml。
@@ -30,11 +30,18 @@
 - 验证：单测/路由/工具注册 623 passed + DB 真实 PostgreSQL 用例 101 passed；线上容器冒烟：readonly→403、member/admin 对不存在轮次→404、零审计写入。
 - 部署：镜像 `myrag-backend:0.1`（label `org.opencontainers.image.revision=82c1603`），旧镜像保留为 `myrag-backend:rollback-20270101`；重建流程见上文"单机部署"。
 
+### 2027-01-02 · B‑perm‑1 补测：审批所有权的 DB 用例 —— 已交付（提交 9a1b20a）
+
+- 新增 `backend/tests/db/test_approval_owner_db.py`（160 行）：非 owner 批他人会话 → 40401 且零审计、状态不变；owner 可批自己的会话；admin 可代批他人会话；owner 不存在的孤儿会话 admin 可批。
+- `users` 表只有一行真实用户且 `audit_logs.user_id` 有外键，测试在专用租户 `hitl-own-t1` 内用迁移角色插入/删除 `hitl-own-` 前缀的临时第二身份，teardown 清理，不触碰真实用户。
+- 验证：`tests/db` 101 passed（无 skip；所有权两条此前因 `users` 仅一行而 skip）。
+
 ### 待办（按优先级）
 
 1. `get_principal` 不回查 `users.role`：令牌到期前角色变更/删除不生效；refresh 不轮换、无 `jti`。
 2. `user_uuid` 对非 UUID `sub` 记 `None` 不拦截 → admin 令牌可能出现审计 actor 为空；建议改 401 或强制回查。
-3. `users` 表无 `role` CHECK、无 `is_active`；`AuditLog` 删用户策略待定（建议 `SET NULL`）。
+3. `users` 表无 `role` CHECK、无 `is_active`；`audit_logs`/`sessions` 的 `user_id` 外键已为 `SET NULL`（base 迁移），删用户不会级联删审计。
 4. 审批超时单独错误码；`start_turn` 对 readonly 拒建会话；`feedback_turn` 限角色。
 5. 运维：`single.yml` 无迁移 one‑shot 服务，新迁移需手动 `docker compose run --rm api alembic upgrade head`；`rag_app` 口令改动需 `ALTER ROLE`（`10_app_role.sql` 仅首次初始化执行）；镜像 `/app/build/lib` 为构建残留可清理；建议补 `/readyz` 探针。
-6. 测试：`parse_sse` 前加状态码断言；pytest‑asyncio fixture loop scope 告警。
+6. 测试：`parse_sse` 前加状态码断言（`test_chat_routes.py` 有 5 处直接解析响应 `.content`）；pytest-asyncio fixture loop scope 告警已由 `asyncio_default_fixture_loop_scope = "function"` 处理，`tests/db` 全量无告警。
+7. `begin_approval` 不回查 `users`：admin 令牌指向已删除/不存在的 UUID 时，写审计撞 `fk_audit_logs_user_id_users` → 500（非 owner 路径已被 40401 挡住）。建议写审计前回查 `users` 并返回 40101。
