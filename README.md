@@ -19,3 +19,22 @@
 - 端口只发布到 `127.0.0.1`，勿改 `0.0.0.0`。
 - 本地跑 pytest / 直连数据库：`. scripts\test-env.ps1` 把 deploy\.env 里的两条 DSN 注入当前 PowerShell 会话（不写注册表、不打印口令）。
 - 配置里的数据库 DSN 不得是占位值（`rag:rag`、`pg-host` 等），进程启动时直接拒绝；凭据只经 `CONFIG_ENV_DATABASE__*` 注入，不进 yaml。
+
+## 变更记录与待办
+
+### 2027-01-02 · B‑perm‑1：人工审批（approve）权限收紧 —— 已交付（提交 82c1603）
+
+- 路由 `POST /api/v1/chat/{turn_id}/approve` 增加角色门 `require_roles("admin","member")`：readonly 40301、无令牌 40101。
+- 服务层 `begin_approval(..., is_admin)`：非 admin 只能批准自己创建的会话（`ChatSession.user_id`），否则 40401；admin 不受所有权限制。
+- `tool_registry.visible()`：用户门与租户门取交集，未配置门时兜底可见。
+- 验证：单测/路由/工具注册 623 passed + DB 真实 PostgreSQL 用例 101 passed；线上容器冒烟：readonly→403、member/admin 对不存在轮次→404、零审计写入。
+- 部署：镜像 `myrag-backend:0.1`（label `org.opencontainers.image.revision=82c1603`），旧镜像保留为 `myrag-backend:rollback-20270101`；重建流程见上文"单机部署"。
+
+### 待办（按优先级）
+
+1. `get_principal` 不回查 `users.role`：令牌到期前角色变更/删除不生效；refresh 不轮换、无 `jti`。
+2. `user_uuid` 对非 UUID `sub` 记 `None` 不拦截 → admin 令牌可能出现审计 actor 为空；建议改 401 或强制回查。
+3. `users` 表无 `role` CHECK、无 `is_active`；`AuditLog` 删用户策略待定（建议 `SET NULL`）。
+4. 审批超时单独错误码；`start_turn` 对 readonly 拒建会话；`feedback_turn` 限角色。
+5. 运维：`single.yml` 无迁移 one‑shot 服务，新迁移需手动 `docker compose run --rm api alembic upgrade head`；`rag_app` 口令改动需 `ALTER ROLE`（`10_app_role.sql` 仅首次初始化执行）；镜像 `/app/build/lib` 为构建残留可清理；建议补 `/readyz` 探针。
+6. 测试：`parse_sse` 前加状态码断言；pytest‑asyncio fixture loop scope 告警。
